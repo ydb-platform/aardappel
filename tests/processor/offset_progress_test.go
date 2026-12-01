@@ -1,6 +1,7 @@
 package processor_test
 
 import (
+	"aardappel/internal/config"
 	"aardappel/internal/dst_table"
 	"aardappel/internal/hb_tracker"
 	"aardappel/internal/processor"
@@ -553,7 +554,7 @@ func newReplicationTestEnv(t *testing.T, localYDB *local_ydb.Ydb, commitOffsetMo
 	t.Cleanup(cancel)
 
 	disconnect := make(chan context.CancelFunc, 1)
-	ydbClient, err := client.NewYdbClient(ctx, zap.NewNop(), localYDB.ConnectionString(),
+	ydbClient, err := client.NewYdbClient(ctx, zap.NewNop(), localYDB.ConnectionString(), config.DEFAULT_YDB_REQUEST_TIMEOUT,
 		ydb.WithBalancer(balancers.SingleConn()), ydb.WithTraceDriver(trace.Driver{
 			OnConnNewStream: func(info trace.DriverConnNewStreamStartInfo) func(trace.DriverConnNewStreamDoneInfo) {
 				if info.Method.Name() == "StreamRead" {
@@ -660,7 +661,7 @@ func (f *replicationTestEnv) startProcessorWithCommits(maxConcurrentOffsetCommit
 		dstTables = append(dstTables, dstTable)
 	}
 	prc, err := processor.NewProcessor(ctx, streamLayout,
-		f.stateTable, f.client.TableClient, f.instanceID, nil, f.commitOffsetMode, maxConcurrentOffsetCommits, false, f.legacyInitialScan)
+		f.stateTable, f.client.TableClient, f.instanceID, nil, f.commitOffsetMode, maxConcurrentOffsetCommits, false, f.legacyInitialScan, config.DEFAULT_YDB_REQUEST_TIMEOUT)
 	require.NoError(f.t, err)
 
 	enqueued := make(chan struct{}, 10)

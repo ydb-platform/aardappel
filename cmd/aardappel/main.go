@@ -75,7 +75,7 @@ func DoReplication(ctx context.Context, prc *processor.Processor, dstTables []*d
 }
 
 func doMain(ctx context.Context, feed configInit.Feed, srcDb *client.TopicClient, dstDb *client.YdbClient,
-	locker *ydb_locker.Locker, mon pmon.Metrics, errChannel chan error) error {
+	locker *ydb_locker.Locker, mon pmon.Metrics, errChannel chan error, ydbRequestTimeout time.Duration) error {
 	const maxConcurrentTopicDescribes = 8
 	topics := feedRuntime.DescribeTopics(ctx, feed, srcDb, maxConcurrentTopicDescribes)
 
@@ -104,7 +104,7 @@ func doMain(ctx context.Context, feed configInit.Feed, srcDb *client.TopicClient
 		dlQueue = processor.NewDlQueue(ctx, topicWriter)
 	}
 
-	prc, err := processor.NewProcessor(ctx, topics, feed.StateTable, dstDb.TableClient, feed.InstanceId, feed.KeyFilter, feed.CommitOffsetMode, feed.MaxConcurrentOffsetCommits, feed.LegacyReaderScheduling, feed.LegacyInitialScan)
+	prc, err := processor.NewProcessor(ctx, topics, feed.StateTable, dstDb.TableClient, feed.InstanceId, feed.KeyFilter, feed.CommitOffsetMode, feed.MaxConcurrentOffsetCommits, feed.LegacyReaderScheduling, feed.LegacyInitialScan, ydbRequestTimeout)
 	if err != nil {
 		xlog.Fatal(ctx, "Unable to create processor", zap.Error(err))
 	}
@@ -261,7 +261,7 @@ func main() {
 		mon = monServer.NewFeed(feed.ID)
 	}
 
-	err = doMain(acquired.Context, feed, acquired.Source.TopicClient, acquired.Destination, acquired.Locker, mon, errChannel)
+	err = doMain(acquired.Context, feed, acquired.Source.TopicClient, acquired.Destination, acquired.Locker, mon, errChannel, config.YDBRequestTimeout)
 
 	if err != nil && !errors.Is(err, ctx.Err()) {
 		xlog.Error(ctx, "Replication stopped with an error", zap.String("feed_id", feed.ID), zap.Error(err))

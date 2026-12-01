@@ -9,10 +9,13 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 	"gopkg.in/yaml.v3"
 )
+
+const DEFAULT_YDB_REQUEST_TIMEOUT = 5 * time.Second
 
 type Stream struct {
 	SrcTopic        string `yaml:"src_topic"`
@@ -50,12 +53,13 @@ type KeyFilter struct {
 }
 
 type Config struct {
-	Clusters    []Cluster   `yaml:"clusters"`
-	StreamSets  []StreamSet `yaml:"stream_sets,omitempty"`
-	Feeds       []Feed      `yaml:"feeds"`
-	WaitForFeed bool        `yaml:"wait_for_feed"`
-	LogLevel    string      `yaml:"log_level"`
-	MonServer   *MonServer  `yaml:"mon_server"`
+	Clusters          []Cluster     `yaml:"clusters"`
+	StreamSets        []StreamSet   `yaml:"stream_sets,omitempty"`
+	Feeds             []Feed        `yaml:"feeds"`
+	WaitForFeed       bool          `yaml:"wait_for_feed"`
+	LogLevel          string        `yaml:"log_level"`
+	MonServer         *MonServer    `yaml:"mon_server"`
+	YDBRequestTimeout time.Duration `yaml:"ydb_request_timeout,omitempty"`
 }
 
 type Cluster struct {
@@ -119,6 +123,9 @@ func (config *Config) ToString() (string, error) {
 }
 
 func (config *Config) verify() error {
+	if config.YDBRequestTimeout < 0 {
+		return errors.New("ydb_request_timeout must not be negative")
+	}
 	if len(config.Feeds) == 0 {
 		return errors.New("at least one feed is required")
 	}
@@ -374,6 +381,9 @@ func InitConfig(ctx context.Context, confPath string) (Config, error) {
 			zap.String("config_path", confPath),
 			zap.Error(err))
 		return Config{}, fmt.Errorf("unable to parse configuration file: %w", err)
+	}
+	if config.YDBRequestTimeout == 0 {
+		config.YDBRequestTimeout = DEFAULT_YDB_REQUEST_TIMEOUT
 	}
 	err = config.verify()
 	if err != nil {

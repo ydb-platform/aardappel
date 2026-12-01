@@ -38,7 +38,8 @@ func startupTestConfig(t *testing.T) (context.Context, config.Config, *ydb.Drive
 			{ID: "source", ConnectionString: "grpc://unreachable.invalid:2136/local"},
 			{ID: "destination", ConnectionString: local.ConnectionString(), StaticToken: "test-token"},
 		},
-		WaitForFeed: true,
+		WaitForFeed:       true,
+		YDBRequestTimeout: config.DEFAULT_YDB_REQUEST_TIMEOUT,
 	}
 	for _, id := range []string{"first", "second"} {
 		cfg.Feeds = append(cfg.Feeds, config.Feed{
@@ -54,7 +55,7 @@ func TestDescribeTopics(t *testing.T) {
 	local := local_ydb.StartupYdb(t, *local_ydb.NewYdbSettings())
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	db, err := client.NewYdbClient(ctx, zap.NewNop(), local.ConnectionString(), ydb.WithBalancer(balancers.SingleConn()))
+	db, err := client.NewYdbClient(ctx, zap.NewNop(), local.ConnectionString(), config.DEFAULT_YDB_REQUEST_TIMEOUT, ydb.WithBalancer(balancers.SingleConn()))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.GetDriver().Close(ctx)) }()
 

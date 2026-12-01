@@ -70,7 +70,7 @@ func AcquireFeed(ctx context.Context, logger *zap.Logger, config configInit.Conf
 		if clusterID == feed.Destination || clusterID == feed.Source {
 			continue
 		}
-		closeCtx, closeCancel := context.WithTimeout(context.Background(), client.DEFAULT_TIMEOUT)
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), config.YDBRequestTimeout)
 		if err := connection.Client.GetDriver().Close(closeCtx); err != nil {
 			xlog.Warn(ctx, "Unable to close unused destination connection", zap.String("cluster_id", clusterID), zap.Error(err))
 		}
@@ -94,7 +94,7 @@ func AcquireFeed(ctx context.Context, logger *zap.Logger, config configInit.Conf
 		if err != nil {
 			xlog.Fatal(ctx, "Unable to configure source cluster authentication", zap.String("feed_id", feed.ID), zap.String("cluster_id", source.ID), zap.Error(err))
 		}
-		srcDb, err := client.NewYdbClient(lockCtx, logger, source.ConnectionString, srcOpts...)
+		srcDb, err := client.NewYdbClient(lockCtx, logger, source.ConnectionString, config.YDBRequestTimeout, srcOpts...)
 		if err != nil {
 			xlog.Fatal(ctx, "Unable to connect to source cluster", zap.String("feed_id", feed.ID), zap.String("cluster_id", source.ID), zap.Error(err))
 		}
@@ -205,7 +205,7 @@ func prepareFeeds(ctx context.Context, logger *zap.Logger, config configInit.Con
 			failedConnections[cluster.ID] = struct{}{}
 			continue
 		}
-		db, err := client.NewYdbClient(ctx, logger, cluster.ConnectionString, opts...)
+		db, err := client.NewYdbClient(ctx, logger, cluster.ConnectionString, config.YDBRequestTimeout, opts...)
 		if err != nil {
 			xlog.Error(ctx, "Unable to connect to destination cluster", zap.String("cluster_id", cluster.ID), zap.Error(err))
 			failedConnections[cluster.ID] = struct{}{}

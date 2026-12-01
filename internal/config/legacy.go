@@ -1,5 +1,7 @@
 package config
 
+import "time"
+
 type legacyConfig struct {
 	SrcConnectionString    string     `yaml:"src_connection_string"`
 	SrcClientBalancer      bool       `yaml:"src_client_balancer"`
@@ -25,11 +27,16 @@ type legacyConfig struct {
 	KeyFilter              *KeyFilter `yaml:"key_filter"`
 	DLQueue                *DLQueue   `yaml:"dead_letter_queue"`
 
-	MaxConcurrentOffsetCommits int `yaml:"max_concurrent_offset_commits"`
+	MaxConcurrentOffsetCommits int           `yaml:"max_concurrent_offset_commits"`
+	YDBRequestTimeout          time.Duration `yaml:"ydb_request_timeout"`
 }
 
 func (legacy legacyConfig) toConfig() Config {
-	current := Config{LogLevel: legacy.LogLevel, MonServer: legacy.MonServer}
+	current := Config{
+		LogLevel:          legacy.LogLevel,
+		MonServer:         legacy.MonServer,
+		YDBRequestTimeout: legacy.YDBRequestTimeout,
+	}
 	current.Clusters = []Cluster{
 		{ID: "source", ConnectionString: legacy.SrcConnectionString, ClientBalancer: legacy.SrcClientBalancer,
 			OAuthFile: legacy.SrcOAuthFile, OAuthEndpoint: legacy.SrcOAuthEndpoint, StaticToken: legacy.SrcStaticToken},
