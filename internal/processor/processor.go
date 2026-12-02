@@ -65,6 +65,7 @@ type Processor struct {
 
 	commitOffsetMode  bool
 	legacyInitialScan bool
+	ydbRequestTimeout time.Duration
 
 	// These fields are used only when commit_offset_mode is true.
 	offsetProgressByStream     map[types.ElementaryStreamId]*partitionOffsetProgress
@@ -330,14 +331,15 @@ func selectReplicationState(ctx context.Context, client *client.TableClient, sta
 	return ReplicationState{position: types.Position{*step, *txId}, stage: *stage}, err
 }
 
-func NewProcessor(ctx context.Context, streamLayout hb_tracker.TopicPartsCount, stateTablePath string, client *client.TableClient, instanceId string, filter *config.KeyFilter, commitOffsetMode bool, maxConcurrentOffsetCommits int, legacyReaderScheduling bool, legacyInitialScan bool) (*Processor, error) {
+func NewProcessor(ctx context.Context, streamLayout hb_tracker.TopicPartsCount, stateTablePath string, tableClient *client.TableClient, instanceId string, filter *config.KeyFilter, commitOffsetMode bool, maxConcurrentOffsetCommits int, legacyReaderScheduling bool, legacyInitialScan bool, ydbRequestTimeout time.Duration) (*Processor, error) {
 	var p Processor
 	p.commitOffsetMode = commitOffsetMode
 	p.legacyInitialScan = legacyInitialScan
 	p.hbTracker = hb_tracker.NewHeartBeatTracker(streamLayout)
 	p.messages = newMessageQueue(streamLayout, 1000, legacyReaderScheduling)
 	p.txQueue = tx_queue.NewTxQueue()
-	p.dstServerClient = client
+	p.dstServerClient = tableClient
+	p.ydbRequestTimeout = ydbRequestTimeout
 	p.stateStoreQuery = createStateStoreQuery(stateTablePath)
 	p.stateTablePath = stateTablePath
 	p.instanceId = instanceId
@@ -1067,7 +1069,7 @@ func (processor *Processor) PushAsSingleTx(ctx context.Context, data dst_table.P
 	)
 	param := append(data.Parameters, *stateParam...)
 
-	ctxWithTimeout, cancel := context.WithTimeout(ctx, client.DEFAULT_TIMEOUT)
+	ctxWithTimeout, cancel := context.WithTimeout(ctx, processor.ydbRequestTimeout)
 	defer cancel()
 	query := data.Query + processor.stateStoreQuery
 	_, err := tx.Execute(ctxWithTimeout, query, &param)
@@ -1079,7 +1081,7 @@ func (processor *Processor) PushAsSingleTx(ctx context.Context, data dst_table.P
 }
 
 func (processor *Processor) PushTxs(ctx context.Context, data dst_table.PushQuery, tx table.Transaction) error {
-	ctxWithTimeout, cancel := context.WithTimeout(ctx, client.DEFAULT_TIMEOUT)
+	ctxWithTimeout, cancel := context.WithTimeout(ctx, processor.ydbRequestTimeout)
 	defer cancel()
 	_, err := tx.Execute(ctxWithTimeout, data.Query, &data.Parameters)
 	if err != nil {

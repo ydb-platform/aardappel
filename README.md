@@ -270,6 +270,10 @@ streams remain together under one owner, preserving their common quorum and
 atomic destination writes. Independent feeds have separate checkpoints and
 transactions.
 
+Batch writes and lock renewal run in the same goroutine. If the lock expires
+mid-batch, Aardappel cancels replication. Leave headroom below the lock TTL when
+setting `ydb_request_timeout`, since a batch starts with only the remaining lock time.
+
 Workers without an available feed keep waiting until shutdown and may acquire a
 feed after its owner releases the lock or the lock expires. Set the top-level
 `wait_for_feed: false` to exit after approximately 50 seconds without acquiring
@@ -406,6 +410,7 @@ mon_server:
 | `wait_for_feed` | no | Defaults to `true`: keep waiting to acquire ownership of an available configured feed. When `false`, exit after approximately 50 seconds without acquiring feed ownership. |
 | `log_level` | no | `debug`, `info`, `warn`, or `error`. |
 | `mon_server` | no | Enables metrics and readiness HTTP endpoints. |
+| `ydb_request_timeout` | no | Timeout for table requests, topic metadata reads, offset commits, closing readers and unused connections, DLQ writes, and replication batch writes. Applies to both source and destination. Defaults to `5s`. |
 
 ### `clusters[]` settings
 
@@ -775,7 +780,8 @@ context and releasing the lock.
   take effect.
 - Run Aardappel in the same network or location as destination YDB. Topic reading
   naturally tolerates source-side delay, while destination transactions use a
-  5-second timeout and are not designed for long or unstable cross-region latency.
+  5-second timeout by default (configurable via `ydb_request_timeout` in YAML)
+  and are not designed for long or unstable cross-region latency.
 - For `FATAL_ERROR`, inspect `last_msg` and DLQ first. Changing state to `OK`
   without fixing the cause doesn't resolve the problem.
 
@@ -1047,6 +1053,11 @@ feed и должен сохраняться при замене pod.
 владельца, сохраняя общий quorum и атомарную запись в destination. У независимых
 feeds отдельные checkpoints и транзакции.
 
+Запись батча и продление lock выполняются в одной горутине. Если срок lock
+истечёт во время батча, Aardappel отменит репликацию. Выбирайте
+`ydb_request_timeout` с запасом относительно TTL lock: на батч остаётся только
+время до истечения текущего lock.
+
 Workers, которым не достался доступный feed, продолжают ждать до завершения и
 могут получить feed после освобождения lock его владельцем или истечения срока
 lock. Параметр верхнего уровня `wait_for_feed: false` завершает процесс примерно
@@ -1186,6 +1197,7 @@ mon_server:
 | `wait_for_feed` | нет | По умолчанию `true`: ждать получения владения доступным feed из конфигурации. При `false` завершить процесс примерно через 50 секунд, если не удалось получить владение feed. |
 | `log_level` | нет | `debug`, `info`, `warn` или `error`. |
 | `mon_server` | нет | Включает HTTP endpoints метрик и readiness. |
+| `ydb_request_timeout` | нет | Таймаут запросов к таблицам, получения метаданных топиков, коммита офсетов, закрытия reader и неиспользуемых соединений, записи в DLQ и записи батчей репликации. Действует на source и destination. По умолчанию `5s`. |
 
 ### Параметры `clusters[]`
 
@@ -1566,7 +1578,8 @@ context и освобождая lock.
   после перезапуска Aardappel.
 - Рекомендуется запускать Aardappel в той же сети или локации, что и destination
   YDB. Topic-reading естественным образом допускает задержки со стороны source, а
-  транзакционные запросы к destination выполняются с timeout 5 секунд и не
-  рассчитаны на длительные или нестабильные межрегиональные сетевые задержки.
+  транзакционные запросы к destination по умолчанию ограничены 5 секундами
+  (настраивается через `ydb_request_timeout` в YAML) и не рассчитаны
+  на длительные или нестабильные межрегиональные сетевые задержки.
 - При `FATAL_ERROR` сначала исследуйте `last_msg` и DLQ; простая смена state на
   `OK` без решения причины не решает проблему.

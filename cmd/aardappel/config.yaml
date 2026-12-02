@@ -85,3 +85,5 @@ feeds:
 wait_for_feed: true
 ## Log level (values "debug", "info", "warn", "error")
 log_level: "debug"
+## Timeout for YDB client operations and replication batch writes.
+ydb_request_timeout: 5s

@@ -71,6 +71,7 @@ dead_letter_queue:
 			KeyFilter: &KeyFilter{Path: "replication/keys"},
 			DLQueue:   &DLQueue{Path: "replication/dead-letters"},
 		}},
+		YDBRequestTimeout: DEFAULT_YDB_REQUEST_TIMEOUT,
 	}
 
 	path := filepath.Join(t.TempDir(), "config.yaml")
