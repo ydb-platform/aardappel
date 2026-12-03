@@ -4,17 +4,17 @@ import (
 	"aardappel/internal/types"
 	"aardappel/internal/util/xlog"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/google/uuid"
+	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb"
 	"github.com/ydb-platform/ydb-go-sdk/v3/table"
 	ydb_types "github.com/ydb-platform/ydb-go-sdk/v3/table/types"
 	"go.uber.org/zap"
+	"go.ytsaurus.tech/yt/go/yson"
+	"go.ytsaurus.tech/yt/go/yson/yson2json"
 	"sort"
 	"strings"
-	"time"
 )
 
 type UpdatingData struct {
@@ -120,25 +120,55 @@ func NewQueryStatement() *QueryStatement {
 	}
 }
 
+func decodeCDCValue[T any](raw json.RawMessage, columnType ydb_types.Type, makeValue func(T) ydb_types.Value) (ydb_types.Value, error) {
+	var value T
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil, fmt.Errorf("ConvertToYDBValue: unmarshal value for YDB type %s: %w", columnType, err)
+	}
+	return makeValue(value), nil
+}
+
+func decodeCDCDecimal(raw json.RawMessage, columnType ydb_types.Type, decimal *Ydb.DecimalType) (ydb_types.Value, error) {
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		text = string(raw)
+	}
+	value, err := ydb_types.DecimalValueFromString(text, decimal.GetPrecision(), decimal.GetScale())
+	if err != nil {
+		return nil, fmt.Errorf("ConvertToYDBValue: decimal from string %q: %w", text, err)
+	}
+	return value, nil
+}
+
+// The JSON changefeed can lose YSON attributes and numeric types, so the
+// destination value may differ from the source.
+func decodeCDCYSON(raw json.RawMessage) (ydb_types.Value, error) {
+	value, err := yson.Marshal(yson2json.RawMessage{JSON: raw, UseInt64: true, UseUint64: true})
+	if err != nil {
+		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to yson value: %w", err)
+	}
+	return ydb_types.YSONValueFromBytes(value), nil
+}
+
+// json.Marshal can change formatting and escape HTML characters, so source
+// and destination may store different bytes for the same JSON value.
+func decodeCDCJSON(raw json.RawMessage) (ydb_types.Value, error) {
+	value, err := json.Marshal(raw)
+	if err != nil {
+		return nil, fmt.Errorf("ConvertToYDBValue: marshal to json value: %w", err)
+	}
+	return ydb_types.JSONValueFromBytes(value), nil
+}
+
 func ConvertToYDBValue(v json.RawMessage, t ydb_types.Type) (ydb_types.Value, error) {
-	var err error
 	if isOptional, innerType := ydb_types.IsOptional(t); isOptional {
-		var nulValue interface{}
-		if err = json.Unmarshal(v, &nulValue); err == nil {
-			if nulValue == nil {
-				return ydb_types.NullValue(innerType), nil
-			}
-		}
-		if err != nil {
-			return nil, fmt.Errorf("ConvertToYDBValue: error unmurshal value: %w", err)
+		if string(v) == "null" {
+			return ydb_types.NullValue(innerType), nil
 		}
 
 		v, err := ConvertToYDBValue(v, innerType)
 		if err != nil {
-			if err != nil {
-				return nil, fmt.Errorf("ConvertToYDBValue: error get optional value with inner type: %w", err)
-			}
-			return nil, err
+			return nil, fmt.Errorf("ConvertToYDBValue: error get optional value with inner type: %w", err)
 		}
 		return ydb_types.OptionalValue(v), nil
 	}
@@ -150,163 +180,71 @@ func ConvertToYDBValue(v json.RawMessage, t ydb_types.Type) (ydb_types.Value, er
 	// JSON number is float64 and would round Decimal(22,9)); tolerate a bare
 	// number regardless.
 	if dec := t.ToYDB().GetDecimalType(); dec != nil {
-		var str string
-		if err = json.Unmarshal(v, &str); err != nil {
-			str = string(v)
-		}
-		value, err := ydb_types.DecimalValueFromString(str, dec.GetPrecision(), dec.GetScale())
-		if err != nil {
-			return nil, fmt.Errorf("ConvertToYDBValue: decimal from string %q: %w", str, err)
-		}
-		return value, nil
+		return decodeCDCDecimal(v, t, dec)
 	}
 
 	switch t {
 	case ydb_types.TypeBool:
-		var value bool
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.BoolValue(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to bool value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.BoolValue)
 	case ydb_types.TypeInt8:
-		var value int8
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.Int8Value(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to int8 value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.Int8Value)
 	case ydb_types.TypeInt16:
-		var value int16
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.Int16Value(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to int16 value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.Int16Value)
 	case ydb_types.TypeInt32:
-		var value int32
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.Int32Value(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to int32 value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.Int32Value)
 	case ydb_types.TypeInt64:
-		var value int64
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.Int64Value(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to int64 value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.Int64Value)
 	case ydb_types.TypeUint8:
-		var value uint8
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.Uint8Value(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to uint8 value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.Uint8Value)
 	case ydb_types.TypeUint16:
-		var value uint16
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.Uint16Value(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to uint16 value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.Uint16Value)
 	case ydb_types.TypeUint32:
-		var value uint32
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.Uint32Value(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to uint32 value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.Uint32Value)
 	case ydb_types.TypeUint64:
-		var value uint64
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.Uint64Value(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to uint64 value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.Uint64Value)
 	case ydb_types.TypeFloat:
-		var value float32
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.FloatValue(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to float value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.FloatValue)
 	case ydb_types.TypeDouble:
-		var value float64
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.DoubleValue(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to double value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.DoubleValue)
 	case ydb_types.TypeDate:
-		var value uint32
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.DateValue(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to date value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.DateValueFromTime)
+	case ydb_types.TypeDatetime:
+		return decodeCDCValue(v, t, ydb_types.DatetimeValueFromTime)
+	case ydb_types.TypeDatetime64:
+		return decodeCDCValue(v, t, ydb_types.Datetime64Value)
+	case ydb_types.TypeTimestamp64:
+		return decodeCDCValue(v, t, ydb_types.Timestamp64Value)
 	case ydb_types.TypeTimestamp:
-		var value_str string
-		if err = json.Unmarshal(v, &value_str); err != nil {
-			return nil, fmt.Errorf("ConvertToYDBValue: timestamp: unmurshal to string value: %w", err)
-		}
-		format := "2006-01-02T15:04:05.000000Z"
-		value, err := time.Parse(format, value_str)
-		if err != nil {
-			return nil, fmt.Errorf("ConvertToYDBValue: timestamp: error to time parse: %w", err)
-		}
-		return ydb_types.TimestampValue(uint64(value.UnixMicro())), nil
+		return decodeCDCValue(v, t, ydb_types.TimestampValueFromTime)
 	case ydb_types.TypeInterval:
-		var value int64
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.IntervalValueFromMicroseconds(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to interval value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.IntervalValueFromMicroseconds)
 	case ydb_types.TypeTzDate:
-		var value string
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.TzDateValue(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to tz date value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.TzDateValue)
 	case ydb_types.TypeTzDatetime:
-		var value string
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.TzDatetimeValue(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to tz datetime value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.TzDatetimeValue)
 	case ydb_types.TypeTzTimestamp:
-		var value string
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.TzTimestampValue(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to tz timestamp value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.TzTimestampValue)
 	case ydb_types.TypeString:
-		var value string
-		if err = json.Unmarshal(v, &value); err == nil {
-			data, err := base64.StdEncoding.DecodeString(value)
-			if err != nil {
-				return nil, fmt.Errorf("DecodeString: unable to decode base64: %w", err)
-			}
-			return ydb_types.BytesValue(data), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to string value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.BytesValue)
 	case ydb_types.TypeUTF8:
-		var value string
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.UTF8Value(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to utf8 value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.UTF8Value)
 	case ydb_types.TypeYSON:
-		var value string
-		if err = json.Unmarshal(v, &value); err == nil {
-			return ydb_types.YSONValue(value), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to yson value: %w", err)
+		return decodeCDCYSON(v)
 	case ydb_types.TypeJSON:
-		j, err := json.Marshal(v)
-		if err != nil {
-			return nil, fmt.Errorf("ConvertToYDBValue: marshal to json value: %w", err)
-		}
-		return ydb_types.JSONValueFromBytes(j), nil
+		return decodeCDCJSON(v)
+	case ydb_types.TypeJSONDocument:
+		return ydb_types.JSONDocumentValueFromBytes(v), nil
+	case ydb_types.TypeDyNumber:
+		return decodeCDCValue(v, t, ydb_types.DyNumberValue)
 	case ydb_types.TypeUUID:
-		var value string
-		if err = json.Unmarshal(v, &value); err == nil {
-			u, err := uuid.Parse(value)
-			if err != nil {
-				return nil, fmt.Errorf("ConvertToYDBValue: convert to uuid value: %w", err)
-			}
-			return ydb_types.UuidValue(u), nil
-		}
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to uuid value: %w", err)
+		return decodeCDCValue(v, t, ydb_types.UuidValue)
+
+	// The SDK exposes constructors for Date32 and Interval64 but no type constants.
+	case ydb_types.Date32Value(0).Type():
+		return decodeCDCValue(v, t, ydb_types.Date32Value)
+	case ydb_types.Interval64ValueFromNanoseconds(0).Type():
+		// Despite its name, this SDK constructor writes the raw microsecond count unchanged.
+		return decodeCDCValue(v, t, ydb_types.Interval64ValueFromNanoseconds)
 	}
 	return nil, fmt.Errorf("ConvertToYDBValue: unsupported type: %v", t)
 }
