@@ -40,7 +40,6 @@ func TestAllTypesReplication(t *testing.T) {
 		{"v_string", "String", `"a\x00\xff"`},
 		{"v_utf8", "Utf8", `Utf8("кофе")`},
 		{"v_uuid", "Uuid", `Uuid("f9d5cc3f-f1dc-4d9c-b97e-766e57ca4ccb")`},
-		{"v_yson", "Yson", `Yson(@@{a=[1;2]}@@)`},
 		{"v_json", "Json", `Json(@@{"a":[true,2]}@@)`},
 		{"v_decimal", "Decimal(22,9)", `CAST("1234567890123.123456789" AS Decimal(22,9))`},
 		{"v_date", "Date", `Date("2022-02-22")`},
@@ -73,8 +72,6 @@ func TestAllTypesReplication(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Compare YSON values in the same encoding.
-	readColumns := strings.Replace(columnList, "v_yson", "Yson::SerializeText(Yson::Parse(v_yson)) AS v_yson", 1)
 	readRow := func(name string) []ydbtypes.Value {
 		values := make([]ydbtypes.Value, len(names))
 		destinations := make([]indexed.RequiredOrOptional, len(names))
@@ -82,7 +79,7 @@ func TestAllTypesReplication(t *testing.T) {
 			destinations[i] = &values[i]
 		}
 		err := env.client.TableClient.DoTx(env.ctx, func(ctx context.Context, tx table.TransactionActor) error {
-			result, err := tx.Execute(ctx, fmt.Sprintf("SELECT %s FROM `%s` WHERE id = 1ul", readColumns, name), nil)
+			result, err := tx.Execute(ctx, fmt.Sprintf("SELECT %s FROM `%s` WHERE id = 1ul", columnList, name), nil)
 			if err != nil {
 				return err
 			}

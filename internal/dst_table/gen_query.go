@@ -7,12 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/ydb-platform/ydb-go-genproto/protos/Ydb"
 	"github.com/ydb-platform/ydb-go-sdk/v3/table"
 	ydb_types "github.com/ydb-platform/ydb-go-sdk/v3/table/types"
 	"go.uber.org/zap"
-	"go.ytsaurus.tech/yt/go/yson"
-	"go.ytsaurus.tech/yt/go/yson/yson2json"
 	"sort"
 	"strings"
 )
@@ -128,26 +125,16 @@ func decodeCDCValue[T any](raw json.RawMessage, columnType ydb_types.Type, makeV
 	return makeValue(value), nil
 }
 
-func decodeCDCDecimal(raw json.RawMessage, columnType ydb_types.Type, decimal *Ydb.DecimalType) (ydb_types.Value, error) {
+func decodeCDCDecimal(raw json.RawMessage, precision, scale uint32) (ydb_types.Value, error) {
 	var text string
 	if err := json.Unmarshal(raw, &text); err != nil {
 		text = string(raw)
 	}
-	value, err := ydb_types.DecimalValueFromString(text, decimal.GetPrecision(), decimal.GetScale())
+	value, err := ydb_types.DecimalValueFromString(text, precision, scale)
 	if err != nil {
 		return nil, fmt.Errorf("ConvertToYDBValue: decimal from string %q: %w", text, err)
 	}
 	return value, nil
-}
-
-// The JSON changefeed can lose YSON attributes and numeric types, so the
-// destination value may differ from the source.
-func decodeCDCYSON(raw json.RawMessage) (ydb_types.Value, error) {
-	value, err := yson.Marshal(yson2json.RawMessage{JSON: raw, UseInt64: true, UseUint64: true})
-	if err != nil {
-		return nil, fmt.Errorf("ConvertToYDBValue: unmurshal to yson value: %w", err)
-	}
-	return ydb_types.YSONValueFromBytes(value), nil
 }
 
 // json.Marshal can change formatting and escape HTML characters, so source
@@ -180,7 +167,7 @@ func ConvertToYDBValue(v json.RawMessage, t ydb_types.Type) (ydb_types.Value, er
 	// JSON number is float64 and would round Decimal(22,9)); tolerate a bare
 	// number regardless.
 	if dec := t.ToYDB().GetDecimalType(); dec != nil {
-		return decodeCDCDecimal(v, t, dec)
+		return decodeCDCDecimal(v, dec.GetPrecision(), dec.GetScale())
 	}
 
 	switch t {
@@ -228,8 +215,6 @@ func ConvertToYDBValue(v json.RawMessage, t ydb_types.Type) (ydb_types.Value, er
 		return decodeCDCValue(v, t, ydb_types.BytesValue)
 	case ydb_types.TypeUTF8:
 		return decodeCDCValue(v, t, ydb_types.UTF8Value)
-	case ydb_types.TypeYSON:
-		return decodeCDCYSON(v)
 	case ydb_types.TypeJSON:
 		return decodeCDCJSON(v)
 	case ydb_types.TypeJSONDocument:
