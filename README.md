@@ -767,6 +767,9 @@ context and releasing the lock.
 - Replication is one-way: source YDB → destination YDB.
 - Destination tables and consumers must exist before startup; only `state_table`
   is created automatically.
+- `Json` formatting and escaping may change during replication without changing the parsed value.
+- For `Json` and `JsonDocument`, YDB emits both SQL `NULL` and a top-level JSON
+  `null` as `null` in CDC, so source and destination values may differ.
 - To preserve multi-table consistency, put all required CDC streams in the same feed.
 - One consumer of one CDC topic must not be read concurrently by independent
   feeds; YDB would split partitions between them. Use one consumer
@@ -1563,6 +1566,11 @@ context и освобождая lock.
 - Репликация однонаправленная: source YDB → destination YDB.
 - Destination-таблицы и consumer создаются до запуска; автоматически создаётся
   только `state_table`.
+- Из-за форматирования и экранирования `Json` в исходной и целевой таблицах
+  может различаться побайтово. Содержимое JSON при этом совпадает.
+- Для `Json` и `JsonDocument` YDB передаёт SQL `NULL` и верхнеуровневый JSON
+  `null` в CDC одинаково, как `null`, поэтому значения в исходной и целевой
+  таблицах могут различаться.
 - Для согласованности нескольких таблиц все их CDC streams должны быть перечислены
   в одном feed.
 - Один consumer одного CDC-топика нельзя одновременно читать из разных независимо
