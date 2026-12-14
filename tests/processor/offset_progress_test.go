@@ -47,10 +47,11 @@ type replicationTestEnv struct {
 }
 
 type replicationStream struct {
-	topic      string
-	consumer   string
-	dstTable   string
-	partitions int
+	topic          string
+	consumer       string
+	dstTable       string
+	partitions     int
+	dstColumnRules map[string]config.ColumnRule
 }
 
 type processorRun struct {
@@ -102,6 +103,71 @@ func TestOffsetProgressIntegration(t *testing.T) {
 	}
 	messageCommit := testConfig{name: "message_commit", commitOffsetMode: false}
 	commitOffset := testConfig{name: "commit_offset", commitOffsetMode: true}
+
+	t.Run("two streams share a destination with distinct key constants", func(t *testing.T) {
+		env := newReplicationTestEnv(t, &localYDB, true, processor.STAGE_INITIAL_SCAN, 1, 1)
+		env.legacyInitialScan = false
+		dst := env.streams[0].dstTable + "_shared"
+		env.executeScheme(fmt.Sprintf("CREATE TABLE `%s` (sourceDb Utf8, id Uint64, value Uint64, PRIMARY KEY(sourceDb, id))", dst))
+		driver := env.client.GetDriver()
+		for i, source := range []string{"a", "b"} {
+			env.streams[i].dstTable = dst
+			env.streams[i].dstColumnRules = map[string]config.ColumnRule{"sourceDb": {Const: source}}
+			local_ydb.WriteTopicMessages(t, env.ctx, driver, env.streams[i].topic, 0,
+				fmt.Sprintf(`{"update":{"value":%d},"key":[42],"ts":[1,1]}`, (i+1)*10),
+				`{"resolved":[2,0]}`, `{"resolved":[3,0]}`)
+		}
+		run := env.startProcessor()
+		defer run.stop()
+
+		type row struct {
+			source string
+			id     uint64
+			value  uint64
+		}
+		replicateAndCheck := func(messages int, want ...row) {
+			t.Helper()
+			run.waitEnqueued(messages)
+			_, err := run.processor.DoReplication(run.ctx, run.dstTables, run.executeTransaction)
+			require.NoError(t, err)
+			var got []row
+			err = env.client.TableClient.DoTx(env.ctx, func(ctx context.Context, tx table.TransactionActor) error {
+				result, err := tx.Execute(ctx, fmt.Sprintf("SELECT sourceDb, id, value FROM `%s`", dst), nil)
+				if err != nil {
+					return err
+				}
+				defer result.Close()
+				if err := result.NextResultSetErr(ctx); err != nil {
+					return err
+				}
+				got = nil
+				for result.NextRow() {
+					var r row
+					if err := result.ScanWithDefaults(&r.source, &r.id, &r.value); err != nil {
+						return err
+					}
+					got = append(got, r)
+				}
+				return result.Err()
+			})
+			require.NoError(t, err)
+			require.ElementsMatch(t, want, got)
+		}
+
+		replicateAndCheck(6, row{"a", 42, 10}, row{"b", 42, 20})
+		_, stage := env.readState()
+		require.Equal(t, processor.STAGE_RUN, stage)
+
+		local_ydb.WriteTopicMessages(t, env.ctx, driver, env.streams[0].topic, 0,
+			`{"update":{"value":30},"key":[42],"ts":[4,1]}`, `{"resolved":[5,0]}`)
+		local_ydb.WriteTopicMessages(t, env.ctx, driver, env.streams[1].topic, 0, `{"resolved":[5,0]}`)
+		replicateAndCheck(3, row{"a", 42, 30}, row{"b", 42, 20})
+
+		local_ydb.WriteTopicMessages(t, env.ctx, driver, env.streams[0].topic, 0,
+			`{"erase":{},"key":[42],"ts":[6,1]}`, `{"resolved":[7,0]}`)
+		local_ydb.WriteTopicMessages(t, env.ctx, driver, env.streams[1].topic, 0, `{"resolved":[7,0]}`)
+		replicateAndCheck(3, row{"b", 42, 20})
+	})
 
 	t.Run("successful replication commits topic offset", func(t *testing.T) {
 		for _, config := range []testConfig{messageCommit, commitOffset} {
@@ -656,7 +722,7 @@ func (f *replicationTestEnv) startProcessorWithCommits(maxConcurrentOffsetCommit
 	for streamID, stream := range f.streams {
 		streamLayout.TopicPartsCountMap[streamID] = hb_tracker.StreamCfg{PartitionsCount: stream.partitions}
 		streamLayout.TotalPartsCount += stream.partitions
-		dstTable := dst_table.NewDstTable(f.client.TableClient, stream.dstTable, "test")
+		dstTable := dst_table.NewDstTable(f.client.TableClient, stream.dstTable, "test", stream.dstColumnRules)
 		require.NoError(f.t, dstTable.Init(ctx))
 		dstTables = append(dstTables, dstTable)
 	}

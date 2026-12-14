@@ -18,11 +18,16 @@ import (
 const DEFAULT_YDB_REQUEST_TIMEOUT = 5 * time.Second
 
 type Stream struct {
-	SrcTopic        string `yaml:"src_topic"`
-	DstTable        string `yaml:"dst_table"`
-	Consumer        string `yaml:"consumer"`
-	ProblemStrategy string `yaml:"problem_strategy"`
-	MonTag          string `yaml:"mon_tag"`
+	SrcTopic        string                `yaml:"src_topic"`
+	DstTable        string                `yaml:"dst_table"`
+	Consumer        string                `yaml:"consumer"`
+	ProblemStrategy string                `yaml:"problem_strategy"`
+	MonTag          string                `yaml:"mon_tag"`
+	DstColumnRules  map[string]ColumnRule `yaml:"dst_column_rules,omitempty"`
+}
+
+type ColumnRule struct {
+	Const any `yaml:"const"`
 }
 
 type StreamSet struct {
@@ -112,6 +117,24 @@ func verifyStreamProblemStrategy(configStrategy *string) error {
 		}
 	}
 	return errors.New("unknown stream problem strategy '" + *configStrategy + "'")
+}
+
+func verifyDstColumnRules(rules map[string]ColumnRule) error {
+	for column, rule := range rules {
+		if strings.TrimSpace(column) == "" {
+			return errors.New("dst_column_rules requires a column name")
+		}
+		switch value := rule.Const.(type) {
+		case string:
+			if strings.TrimSpace(value) == "" {
+				return fmt.Errorf("dst_column_rules: const for column %q must be non-empty", column)
+			}
+		case int, int64, uint64, float64, bool:
+		default:
+			return fmt.Errorf("dst_column_rules: column %q requires a string, number, or boolean const", column)
+		}
+	}
+	return nil
 }
 
 func (config *Config) ToString() (string, error) {
@@ -342,6 +365,9 @@ func (feed *Feed) verify(knownIDs map[string]struct{}) error {
 		return errors.New("max_concurrent_offset_commits must be greater than zero when commit_offset_mode is enabled")
 	}
 	for i := range feed.Streams {
+		if err := verifyDstColumnRules(feed.Streams[i].DstColumnRules); err != nil {
+			return fmt.Errorf("src_topic %q, dst_table %q: %w", feed.Streams[i].SrcTopic, feed.Streams[i].DstTable, err)
+		}
 		err := verifyStreamProblemStrategy(&feed.Streams[i].ProblemStrategy)
 		if err != nil {
 			return err

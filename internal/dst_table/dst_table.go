@@ -1,6 +1,7 @@
 package dst_table
 
 import (
+	"aardappel/internal/config"
 	"aardappel/internal/types"
 	"aardappel/internal/util/xlog"
 	client "aardappel/internal/util/ydb"
@@ -29,21 +30,23 @@ func NewTableMetaInfo() *TableMetaInfo {
 }
 
 type DstTable struct {
-	client    *client.TableClient
-	tablePath string
-	tableInfo TableMetaInfo
-	MonTag    string
+	client         *client.TableClient
+	tablePath      string
+	queryGenerator *QueryGenerator
+	MonTag         string
+	columnRules    map[string]config.ColumnRule
 }
 
 func (d *DstTable) GetTablePath() string {
 	return d.tablePath
 }
 
-func NewDstTable(client *client.TableClient, tablePath string, monTag string) *DstTable {
+func NewDstTable(client *client.TableClient, tablePath string, monTag string, columnRules map[string]config.ColumnRule) *DstTable {
 	var dstTable DstTable
 	dstTable.client = client
 	dstTable.tablePath = tablePath
 	dstTable.MonTag = monTag
+	dstTable.columnRules = columnRules
 	return &dstTable
 }
 
@@ -78,13 +81,17 @@ func (dstTable *DstTable) Init(ctx context.Context) error {
 		metaInfo.Columns[column.Name] = column
 		xlog.Debug(ctx, "Column type", zap.String("col_name", column.Name), zap.String("type", column.Type.String()))
 	}
+	generator, err := NewQueryGenerator(*metaInfo, dstTable.columnRules)
+	if err != nil {
+		return err
+	}
 	xlog.Debug(ctx, "Got table meta info", zap.Strings("primary_keys", metaInfo.PrimaryKey), zap.Any("columns", metaInfo.Columns))
-	dstTable.tableInfo = *metaInfo
+	dstTable.queryGenerator = generator
 	return nil
 }
 
 func (dstTable *DstTable) GenQuery(ctx context.Context, txData []types.TxData, globalStatementNum int) (PushQuery, error) {
-	query, err := GenQuery(ctx, dstTable.tableInfo, txData, globalStatementNum)
+	query, err := dstTable.queryGenerator.GenQuery(ctx, txData, globalStatementNum)
 	if err != nil {
 		xlog.Error(ctx, "Can't gen query", zap.Error(err))
 	}
@@ -92,7 +99,7 @@ func (dstTable *DstTable) GenQuery(ctx context.Context, txData []types.TxData, g
 		if refreshErr := dstTable.Init(ctx); refreshErr != nil {
 			return PushQuery{}, fmt.Errorf("refresh schema for %s after %v: %w", dstTable.tablePath, err, refreshErr)
 		}
-		return GenQuery(ctx, dstTable.tableInfo, txData, globalStatementNum)
+		return dstTable.queryGenerator.GenQuery(ctx, txData, globalStatementNum)
 	}
 	return query, err
 }

@@ -19,6 +19,11 @@ streams:
   - src_topic: orders/updates
     dst_table: orders
     consumer: replication-consumer
+    dst_column_rules:
+      sourceDb:
+        const: "region-a"
+      tenant:
+        const: 7
     problem_strategy: continue
     mon_tag: orders-monitor
 src_client_balancer: true
@@ -65,6 +70,10 @@ dead_letter_queue:
 			Streams: []Stream{{
 				SrcTopic: "orders/updates", DstTable: "orders", Consumer: "replication-consumer",
 				ProblemStrategy: types.ProblemStrategyContinue, MonTag: "orders-monitor",
+				DstColumnRules: map[string]ColumnRule{
+					"sourceDb": {Const: "region-a"},
+					"tenant":   {Const: 7},
+				},
 			}},
 			StateTable: "replication/state", MaxExpHbInterval: 30,
 			CmdQueue:  &CmdQueue{Path: "replication/commands", Consumer: "command-consumer"},
