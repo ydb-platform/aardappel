@@ -634,8 +634,9 @@ func (processor *Processor) assignTxsToDstTables(ctx context.Context, txs []type
 			return dst_table.PushQuery{}, RequestStats{}, fmt.Errorf("%w; Unable to generate query", err)
 		}
 		query.Query += q.Query
-		perTableStats[i].ModificationsCount = q.ModificationsCount
-		modifications += q.ModificationsCount
+		count := len(txDataPerTable[i])
+		perTableStats[i].ModificationsCount = count
+		modifications += count
 		query.Parameters = append(query.Parameters, q.Parameters...)
 	}
 	size := processor.getQueryRequestSize(query)

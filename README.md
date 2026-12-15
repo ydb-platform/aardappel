@@ -326,8 +326,7 @@ Destination tables must be created in advance. For every source/destination pair
 Aardappel does not require the complete source and destination schemas to be
 identical. The practical requirement is that every source CDC message can be
 applied to the corresponding destination table: all message columns must exist
-and convert to destination types, and the key must match the destination primary
-key.
+and convert to destination types.
 
 Change schemas before dependent CDC messages appear. For example, add a compatible
 column to destination first, then to source, and only then begin writing that
@@ -476,6 +475,7 @@ The `consumer` field is required for inline feed streams and must be omitted in 
 | `src_topic` | yes | Source CDC topic path. |
 | `consumer` | yes | Consumer in that topic. |
 | `dst_table` | yes | Pre-created destination table path. |
+| `dst_column_rules` | no | Defines rules for populating destination table columns. |
 | `problem_strategy` | no | `stop` (default) or `continue`. |
 | `mon_tag` | no | `stream_tag` label; defaults to `src_topic`. |
 
@@ -491,6 +491,24 @@ Adding, removing, or remapping a stream requires checkpoint analysis. All stream
 share one global position: history in a new stream older than the stored checkpoint
 may be treated as already processed and skipped. Such a migration may require a
 new `instance_id`, consumer/state, or preliminary data alignment.
+
+### `dst_column_rules`
+
+Defines rules for populating destination table columns. Each key is a column name,
+and its value is the rule for that column.
+
+| Setting | Required | Purpose |
+|---|---:|---|
+| `const` | yes | Fixed value for an additional column in the destination primary key. |
+
+```yaml
+dst_column_rules:
+  sourceDb:
+    const: "region-a"
+```
+
+Columns with `const` can appear anywhere in the primary key. Aardappel returns
+an error if any of them appear in a CDC `update`.
 
 ## Adding a new stream
 
@@ -1115,8 +1133,7 @@ Destination-таблицы создаются заранее. Для каждо�
 Aardappel не требует полного совпадения схем source и destination. Практическое
 требование проще: каждое сообщение из source CDC должно быть возможно применить к
 соответствующей destination-таблице. В частности, все переданные в сообщении
-колонки должны существовать в destination и преобразовываться в её типы, а ключ
-должен соответствовать destination primary key.
+колонки должны существовать в destination и преобразовываться в её типы.
 
 Изменения схем выполняются до появления зависящих от них CDC-сообщений. Например,
 при добавлении колонки сначала добавьте совместимую колонку в destination, затем в
@@ -1266,6 +1283,7 @@ mon_server:
 | `src_topic` | да | Путь к source CDC-топику. |
 | `consumer` | да | Consumer в этом топике. |
 | `dst_table` | да | Путь к заранее созданной destination-таблице. |
+| `dst_column_rules` | нет | Задаёт правила заполнения колонок таблицы назначения. |
 | `problem_strategy` | нет | `stop` (по умолчанию) или `continue`. |
 | `mon_tag` | нет | Значение label `stream_tag`; по умолчанию используется `src_topic`. |
 
@@ -1283,6 +1301,24 @@ checkpoint. Все streams делят одну глобальную позици
 уже сохранённого checkpoint может быть воспринят как старый, и его сообщения будут
 пропущены. Для такой миграции может потребоваться новый `instance_id`, новый
 consumer/state или предварительное выравнивание данных.
+
+### `dst_column_rules`
+
+Задаёт правила заполнения колонок таблицы назначения. Ключ — имя колонки,
+значение — правило для этой колонки.
+
+| Параметр | Обязателен | Назначение |
+|---|---:|---|
+| `const` | да | Фиксированное значение для дополнительной колонки первичного ключа назначения. |
+
+```yaml
+dst_column_rules:
+  sourceDb:
+    const: "region-a"
+```
+
+Колонки с `const` могут находиться в любой позиции первичного ключа.
+Их присутствие в CDC `update` считается ошибкой.
 
 ## Добавление нового stream
 

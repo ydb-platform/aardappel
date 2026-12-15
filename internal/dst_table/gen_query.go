@@ -1,7 +1,6 @@
 package dst_table
 
 import (
-	"aardappel/internal/types"
 	"aardappel/internal/util/xlog"
 	"context"
 	"encoding/json"
@@ -13,97 +12,6 @@ import (
 	"sort"
 	"strings"
 )
-
-type UpdatingData struct {
-	ColumnValues    map[string]json.RawMessage
-	ColumnsString   string
-	KeyValues       []json.RawMessage
-	KeyValuesString string
-}
-
-func (data *UpdatingData) GetSortUpdatingColumns() string {
-	sortColumns := make([]string, 0, len(data.ColumnValues))
-	for key := range data.ColumnValues {
-		sortColumns = append(sortColumns, fmt.Sprintf("`%s`", key))
-	}
-	sort.Strings(sortColumns)
-
-	result := strings.Join(sortColumns, ", ")
-
-	return result
-}
-
-func NewUpdatingData(txData types.TxData, txKey string) *UpdatingData {
-	var data UpdatingData
-	data.ColumnValues = make(map[string]json.RawMessage, len(txData.ColumnValues))
-	for columnName, columnValue := range txData.ColumnValues {
-		data.ColumnValues[columnName] = columnValue
-	}
-	data.KeyValues = txData.KeyValues
-	data.KeyValuesString = txKey
-	data.ColumnsString = data.GetSortUpdatingColumns()
-	return &data
-}
-
-func (data *UpdatingData) UpdateColumns(txData types.TxData, txKey string) {
-	for columnName, columnValue := range txData.ColumnValues {
-		data.ColumnValues[columnName] = columnValue
-	}
-	data.KeyValues = txData.KeyValues
-	data.KeyValuesString = txKey
-	data.ColumnsString = data.GetSortUpdatingColumns()
-}
-
-type ByColumns []UpdatingData
-
-func (v ByColumns) Len() int {
-	return len(v)
-}
-
-func (v ByColumns) Swap(i, j int) {
-	v[i], v[j] = v[j], v[i]
-}
-
-func (v ByColumns) Less(i, j int) bool {
-	return (v[i].ColumnsString < v[j].ColumnsString) ||
-		(v[i].ColumnsString == v[j].ColumnsString && v[i].KeyValuesString < v[j].KeyValuesString)
-}
-
-type ByKeys []UpdatingData
-
-func (v ByKeys) Len() int {
-	return len(v)
-}
-
-func (v ByKeys) Swap(i, j int) {
-	v[i], v[j] = v[j], v[i]
-}
-
-func (v ByKeys) Less(i, j int) bool {
-	return v[i].KeyValuesString < v[j].KeyValuesString
-}
-
-func groupByColumns(data []UpdatingData) [][]UpdatingData {
-	var result [][]UpdatingData
-	if len(data) == 0 {
-		return result
-	}
-
-	currentColumns := data[0].ColumnsString
-	var group []UpdatingData
-
-	for _, tx := range data {
-		if tx.ColumnsString != currentColumns {
-			result = append(result, group)
-			group = []UpdatingData{}
-			currentColumns = tx.ColumnsString
-		}
-		group = append(group, tx)
-	}
-	result = append(result, group)
-
-	return result
-}
 
 type QueryStatement struct {
 	Statement string
@@ -319,110 +227,33 @@ func GenQueryFromEraseTx(ctx context.Context, tableMetaInfo TableMetaInfo, txDat
 	return *result, nil
 }
 
-func GenQueryByTxsType(ctx context.Context, tableMetaInfo TableMetaInfo, txData []types.TxData, globalStatementNum int) (QueryStatement, error) {
-	if len(txData) == 0 {
-		xlog.Debug(ctx, "List of txs to generate query is empty")
-		return QueryStatement{}, nil
-	}
+func GenQuery(ctx context.Context, tableMetaInfo TableMetaInfo, updates, deletes []UpdatingData, globalStatementNum int) (PushQuery, error) {
+	sort.Sort(ByColumns(updates))
+	sort.Sort(ByKeys(deletes))
 
-	upsertResult := make(map[string]*UpdatingData)
-	deleteResult := make(map[string]*UpdatingData)
-
-	serializeKey := func(key []json.RawMessage) (string, error) {
-		data, err := json.Marshal(key)
-		if err != nil {
-			return "", err
-		}
-		return string(data), nil
-	}
-
-	for i := range txData {
-		txKey, err := serializeKey(txData[i].KeyValues)
-		if err != nil {
-			xlog.Error(ctx, "error to serialize key values in tx", zap.Error(err))
-			return QueryStatement{}, fmt.Errorf("GenQueryByTxsType: %w", err)
-		}
-
-		if txData[i].IsUpdateOperation() {
-			_, deleteExist := deleteResult[txKey]
-			if deleteExist {
-				delete(deleteResult, txKey)
-			}
-			if data, upsertExist := upsertResult[txKey]; upsertExist {
-				data.UpdateColumns(txData[i], txKey)
-			} else {
-				upsertResult[txKey] = NewUpdatingData(txData[i], txKey)
-			}
-			continue
-		}
-		if txData[i].IsEraseOperation() {
-			_, upsertExist := upsertResult[txKey]
-			if upsertExist {
-				delete(upsertResult, txKey)
-			}
-			if data, deleteExist := deleteResult[txKey]; deleteExist {
-				data.UpdateColumns(txData[i], txKey)
-			} else {
-				deleteResult[txKey] = NewUpdatingData(txData[i], txKey)
-			}
-			continue
-		}
-		return QueryStatement{}, fmt.Errorf("GenQuery: unknown tx operation type")
-	}
-
-	upsertResultList := make([]UpdatingData, 0, len(upsertResult))
-	deleteResultList := make([]UpdatingData, 0, len(deleteResult))
-	for _, data := range upsertResult {
-		upsertResultList = append(upsertResultList, *data)
-	}
-	for _, data := range deleteResult {
-		deleteResultList = append(deleteResultList, *data)
-	}
-	sort.Sort(ByColumns(upsertResultList))
-	sort.Sort(ByKeys(deleteResultList))
-
-	upsertResults := groupByColumns(upsertResultList)
-
-	result := NewQueryStatement()
+	txQuery := NewQueryStatement()
 	localStatementNum := 0
-
-	if len(upsertResultList) > 0 {
-		for i := range upsertResults {
-			upsertTxQuery, err := GenQueryFromUpdateTx(ctx, tableMetaInfo, upsertResults[i], localStatementNum, globalStatementNum)
-			if err != nil {
-				xlog.Error(ctx, "error in gen query for upsert txs", zap.Error(err))
-				return QueryStatement{}, fmt.Errorf("GenQueryByTxsType: %w", err)
-			}
-			result.Statement += upsertTxQuery.Statement
-			result.Params = append(result.Params, upsertTxQuery.Params...)
-			localStatementNum++
-		}
-	}
-
-	if len(deleteResultList) > 0 {
-		deleteTxQuery, err := GenQueryFromEraseTx(ctx, tableMetaInfo, deleteResultList, localStatementNum, globalStatementNum)
+	for _, group := range groupByColumns(updates) {
+		upsertTxQuery, err := GenQueryFromUpdateTx(ctx, tableMetaInfo, group, localStatementNum, globalStatementNum)
 		if err != nil {
-			xlog.Error(ctx, "error in gen query for erase txs", zap.Error(err))
-			return QueryStatement{}, fmt.Errorf("GenQueryByTxsType: %w", err)
+			return PushQuery{}, fmt.Errorf("GenQuery: %w", err)
 		}
-		result.Statement += deleteTxQuery.Statement
-		result.Params = append(result.Params, deleteTxQuery.Params...)
+		txQuery.Statement += upsertTxQuery.Statement
+		txQuery.Params = append(txQuery.Params, upsertTxQuery.Params...)
 		localStatementNum++
 	}
-
-	return *result, nil
-}
-
-func GenQuery(ctx context.Context, tableMetaInfo TableMetaInfo, txData []types.TxData, globalStatementNum int) (PushQuery, error) {
-	var result PushQuery
-	txQuery, err := GenQueryByTxsType(ctx, tableMetaInfo, txData, globalStatementNum)
-	if err != nil {
-		xlog.Error(ctx, "error in gen query for all txs", zap.Error(err))
-		return PushQuery{}, fmt.Errorf("GenQuery: %w", err)
+	if len(deletes) > 0 {
+		deleteTxQuery, err := GenQueryFromEraseTx(ctx, tableMetaInfo, deletes, localStatementNum, globalStatementNum)
+		if err != nil {
+			return PushQuery{}, fmt.Errorf("GenQuery: %w", err)
+		}
+		txQuery.Statement += deleteTxQuery.Statement
+		txQuery.Params = append(txQuery.Params, deleteTxQuery.Params...)
 	}
+
+	var result PushQuery
 	result.Query = txQuery.Statement
 	result.Parameters = *table.NewQueryParameters(txQuery.Params...)
-	result.ModificationsCount = len(txData)
 	xlog.Debug(ctx, "Gen multi query", zap.String("query", result.Query), zap.String("params", result.Parameters.String()))
 	return result, nil
 }

@@ -141,11 +141,11 @@ func doMain(ctx context.Context, feed configInit.Feed, srcDb *client.TopicClient
 			prc.RegisterTopicReader(uint32(i), reader)
 		}
 		dstTables = append(dstTables,
-			dst_table.NewDstTable(dstDb.TableClient, cfgStream.DstTable, topics.TopicPartsCountMap[i].MonTag))
+			dst_table.NewDstTable(dstDb.TableClient, cfgStream.DstTable, topics.TopicPartsCountMap[i].MonTag, cfgStream.DstColumnRules))
 
 		err = dstTables[i].Init(ctx)
 		if err != nil {
-			xlog.Fatal(ctx, "Unable to init dst table")
+			xlog.Fatal(ctx, "Unable to init dst table", zap.String("path", cfgStream.DstTable), zap.Error(err))
 		}
 
 		streamInfo := topicReader.StreamInfo{
