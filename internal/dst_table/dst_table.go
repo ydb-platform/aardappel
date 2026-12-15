@@ -6,17 +6,19 @@ import (
 	"aardappel/internal/util/xlog"
 	client "aardappel/internal/util/ydb"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/ydb-platform/ydb-go-sdk/v3/table"
 	"github.com/ydb-platform/ydb-go-sdk/v3/table/options"
+	ydb_types "github.com/ydb-platform/ydb-go-sdk/v3/table/types"
 	"go.uber.org/zap"
+	"slices"
 )
 
 type PushQuery struct {
-	Query              string
-	Parameters         table.QueryParameters
-	ModificationsCount int
+	Query      string
+	Parameters table.QueryParameters
 }
 
 type TableMetaInfo struct {
@@ -29,12 +31,17 @@ func NewTableMetaInfo() *TableMetaInfo {
 	return &TableMetaInfo{PrimaryKey: make([]string, 0), Columns: make(map[string]options.Column)}
 }
 
+type TransformRules struct {
+	pkConstants map[string]json.RawMessage
+}
+
 type DstTable struct {
 	client         *client.TableClient
 	tablePath      string
-	queryGenerator *QueryGenerator
-	MonTag         string
+	tableInfo      TableMetaInfo
 	columnRules    map[string]config.ColumnRule
+	transformRules TransformRules
+	MonTag         string
 }
 
 func (d *DstTable) GetTablePath() string {
@@ -68,6 +75,31 @@ func (dstTable *DstTable) describeTable(ctx context.Context) (*options.Descripti
 	return DescribeTable(ctx, dstTable.client, dstTable.tablePath)
 }
 
+func parseColumnRules(metaInfo TableMetaInfo, rules map[string]config.ColumnRule) (TransformRules, error) {
+	pkConstants := make(map[string]json.RawMessage)
+	for column, rule := range rules {
+		if !slices.Contains(metaInfo.PrimaryKey, column) {
+			return TransformRules{}, fmt.Errorf("dst_column_rules: column %q must be part of the destination primary key", column)
+		}
+		columnType := metaInfo.Columns[column].Type
+		_, innerType := ydb_types.IsOptional(columnType)
+		if s, ok := rule.Const.(string); ok && (columnType == ydb_types.TypeString || innerType == ydb_types.TypeString) {
+			// CDC encodes YDB String values as Base64. Use []byte so json.Marshal
+			// produces the same format from plain YAML text.
+			rule.Const = []byte(s)
+		}
+		rawValue, err := json.Marshal(rule.Const)
+		if err != nil {
+			return TransformRules{}, fmt.Errorf("dst_column_rules: invalid const for column %q: encode const: %w", column, err)
+		}
+		if _, err := ConvertToYDBValue(rawValue, columnType); err != nil {
+			return TransformRules{}, fmt.Errorf("dst_column_rules: invalid const for column %q: %w", column, err)
+		}
+		pkConstants[column] = rawValue
+	}
+	return TransformRules{pkConstants: pkConstants}, nil
+}
+
 func (dstTable *DstTable) Init(ctx context.Context) error {
 	desc, err := dstTable.describeTable(ctx)
 	if err != nil {
@@ -81,17 +113,25 @@ func (dstTable *DstTable) Init(ctx context.Context) error {
 		metaInfo.Columns[column.Name] = column
 		xlog.Debug(ctx, "Column type", zap.String("col_name", column.Name), zap.String("type", column.Type.String()))
 	}
-	generator, err := NewQueryGenerator(*metaInfo, dstTable.columnRules)
+	transformRules, err := parseColumnRules(*metaInfo, dstTable.columnRules)
 	if err != nil {
 		return err
 	}
 	xlog.Debug(ctx, "Got table meta info", zap.Strings("primary_keys", metaInfo.PrimaryKey), zap.Any("columns", metaInfo.Columns))
-	dstTable.queryGenerator = generator
+	dstTable.tableInfo = *metaInfo
+	dstTable.transformRules = transformRules
 	return nil
 }
 
 func (dstTable *DstTable) GenQuery(ctx context.Context, txData []types.TxData, globalStatementNum int) (PushQuery, error) {
-	query, err := dstTable.queryGenerator.GenQuery(ctx, txData, globalStatementNum)
+	generate := func() (PushQuery, error) {
+		updates, deletes, err := PrepareBatch(txData, dstTable.tableInfo, dstTable.transformRules)
+		if err != nil {
+			return PushQuery{}, err
+		}
+		return GenQuery(ctx, dstTable.tableInfo, updates, deletes, globalStatementNum)
+	}
+	query, err := generate()
 	if err != nil {
 		xlog.Error(ctx, "Can't gen query", zap.Error(err))
 	}
@@ -99,7 +139,7 @@ func (dstTable *DstTable) GenQuery(ctx context.Context, txData []types.TxData, g
 		if refreshErr := dstTable.Init(ctx); refreshErr != nil {
 			return PushQuery{}, fmt.Errorf("refresh schema for %s after %v: %w", dstTable.tablePath, err, refreshErr)
 		}
-		return dstTable.queryGenerator.GenQuery(ctx, txData, globalStatementNum)
+		query, err = generate()
 	}
 	return query, err
 }

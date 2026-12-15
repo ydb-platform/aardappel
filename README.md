@@ -510,8 +510,6 @@ dst_column_rules:
 Columns with `const` can appear anywhere in the primary key. Aardappel returns
 an error if any of them appear in a CDC `update`.
 
-For `String`, specify the value without Base64 encoding.
-
 ## Adding a new stream
 
 A new stream can be added to an existing feed, for example when a
@@ -1318,8 +1316,6 @@ dst_column_rules:
 
 Колонки с `const` могут находиться в любой позиции первичного ключа.
 Их присутствие в CDC `update` считается ошибкой.
-
-Для `String` указывайте значение без Base64-кодирования.
 
 ## Добавление нового stream
 

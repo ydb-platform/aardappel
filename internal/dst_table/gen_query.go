@@ -1,8 +1,6 @@
 package dst_table
 
 import (
-	"aardappel/internal/config"
-	"aardappel/internal/types"
 	"aardappel/internal/util/xlog"
 	"context"
 	"encoding/base64"
@@ -13,136 +11,10 @@ import (
 	"github.com/ydb-platform/ydb-go-sdk/v3/table"
 	ydb_types "github.com/ydb-platform/ydb-go-sdk/v3/table/types"
 	"go.uber.org/zap"
-	"slices"
 	"sort"
 	"strings"
 	"time"
 )
-
-type QueryGenerator struct {
-	metaInfo    TableMetaInfo
-	pkConstants map[string]ydb_types.Value
-}
-
-func NewQueryGenerator(metaInfo TableMetaInfo, rules map[string]config.ColumnRule) (*QueryGenerator, error) {
-	generator := &QueryGenerator{
-		metaInfo:    metaInfo,
-		pkConstants: make(map[string]ydb_types.Value),
-	}
-	for column, rule := range rules {
-		if !slices.Contains(metaInfo.PrimaryKey, column) {
-			return nil, fmt.Errorf("dst_column_rules: column %q must be part of the destination primary key", column)
-		}
-		columnType := metaInfo.Columns[column].Type
-		_, innerType := ydb_types.IsOptional(columnType)
-		if s, ok := rule.Const.(string); ok && (columnType == ydb_types.TypeString || innerType == ydb_types.TypeString) {
-			// CDC encodes YDB String values as Base64. Use []byte so json.Marshal
-			// produces the same format from plain YAML text.
-			rule.Const = []byte(s)
-		}
-		rawValue, err := json.Marshal(rule.Const)
-		if err != nil {
-			return nil, fmt.Errorf("dst_column_rules: encode const for column %q: %w", column, err)
-		}
-		value, err := ConvertToYDBValue(rawValue, columnType)
-		if err != nil {
-			return nil, fmt.Errorf("dst_column_rules: invalid const for column %q: %w", column, err)
-		}
-		generator.pkConstants[column] = value
-	}
-	return generator, nil
-}
-
-type UpdatingData struct {
-	ColumnValues    map[string]json.RawMessage
-	ColumnsString   string
-	KeyValues       []json.RawMessage
-	KeyValuesString string
-}
-
-func (data *UpdatingData) GetSortUpdatingColumns() string {
-	sortColumns := make([]string, 0, len(data.ColumnValues))
-	for key := range data.ColumnValues {
-		sortColumns = append(sortColumns, fmt.Sprintf("`%s`", key))
-	}
-	sort.Strings(sortColumns)
-
-	result := strings.Join(sortColumns, ", ")
-
-	return result
-}
-
-func NewUpdatingData(txData types.TxData, txKey string) *UpdatingData {
-	var data UpdatingData
-	data.ColumnValues = make(map[string]json.RawMessage, len(txData.ColumnValues))
-	for columnName, columnValue := range txData.ColumnValues {
-		data.ColumnValues[columnName] = columnValue
-	}
-	data.KeyValues = txData.KeyValues
-	data.KeyValuesString = txKey
-	data.ColumnsString = data.GetSortUpdatingColumns()
-	return &data
-}
-
-func (data *UpdatingData) UpdateColumns(txData types.TxData, txKey string) {
-	for columnName, columnValue := range txData.ColumnValues {
-		data.ColumnValues[columnName] = columnValue
-	}
-	data.KeyValues = txData.KeyValues
-	data.KeyValuesString = txKey
-	data.ColumnsString = data.GetSortUpdatingColumns()
-}
-
-type ByColumns []UpdatingData
-
-func (v ByColumns) Len() int {
-	return len(v)
-}
-
-func (v ByColumns) Swap(i, j int) {
-	v[i], v[j] = v[j], v[i]
-}
-
-func (v ByColumns) Less(i, j int) bool {
-	return (v[i].ColumnsString < v[j].ColumnsString) ||
-		(v[i].ColumnsString == v[j].ColumnsString && v[i].KeyValuesString < v[j].KeyValuesString)
-}
-
-type ByKeys []UpdatingData
-
-func (v ByKeys) Len() int {
-	return len(v)
-}
-
-func (v ByKeys) Swap(i, j int) {
-	v[i], v[j] = v[j], v[i]
-}
-
-func (v ByKeys) Less(i, j int) bool {
-	return v[i].KeyValuesString < v[j].KeyValuesString
-}
-
-func groupByColumns(data []UpdatingData) [][]UpdatingData {
-	var result [][]UpdatingData
-	if len(data) == 0 {
-		return result
-	}
-
-	currentColumns := data[0].ColumnsString
-	var group []UpdatingData
-
-	for _, tx := range data {
-		if tx.ColumnsString != currentColumns {
-			result = append(result, group)
-			group = []UpdatingData{}
-			currentColumns = tx.ColumnsString
-		}
-		group = append(group, tx)
-	}
-	result = append(result, group)
-
-	return result
-}
 
 type QueryStatement struct {
 	Statement string
@@ -347,46 +219,41 @@ func ConvertToYDBValue(v json.RawMessage, t ydb_types.Type) (ydb_types.Value, er
 	return nil, fmt.Errorf("ConvertToYDBValue: unsupported type: %v", t)
 }
 
-func (g *QueryGenerator) CheckPrimaryKeySize(ctx context.Context, updatePk []json.RawMessage) error {
-	sourceKeySize := len(g.metaInfo.PrimaryKey) - len(g.pkConstants)
-	if len(updatePk) != sourceKeySize {
-		xlog.Error(ctx, "Len of primary key is not equal to len of values",
-			zap.Int("expected source primary key length", sourceKeySize),
-			zap.Int("len of values", len(updatePk)))
-		return errors.New("len of primary key is not equal to len of values")
+func CheckPrimaryKeySize(tablePk []string, updatePk []json.RawMessage) error {
+	if len(tablePk) != len(updatePk) {
+		return fmt.Errorf("CheckPrimaryKeySize: len of primary key is not equal to len of values")
 	}
 	return nil
 }
 
 var errUnknownColumn = errors.New("unknown dst table column")
 
-func (g *QueryGenerator) GenListParam(ctx context.Context, txsData []UpdatingData) (ydb_types.Value, error) {
+func GenListParam(ctx context.Context, tableMetaInfo TableMetaInfo, txsData []UpdatingData) (ydb_types.Value, error) {
 	values := make([]ydb_types.Value, 0, len(txsData))
 	for row, txData := range txsData {
-		if err := g.CheckPrimaryKeySize(ctx, txData.KeyValues); err != nil {
+		err := CheckPrimaryKeySize(tableMetaInfo.PrimaryKey, txData.KeyValues)
+		if err != nil {
+			xlog.Error(ctx, "Len of primary key is not equal to len of values",
+				zap.Int("len of primary keys", len(tableMetaInfo.PrimaryKey)),
+				zap.Int("len of values", len(txData.KeyValues)))
 			return nil, fmt.Errorf("GenListParam: %w", err)
 		}
-		ydbColumns := make([]ydb_types.StructValueOption, 0, len(g.metaInfo.PrimaryKey)+len(txData.ColumnValues))
-		sourceIndex := 0
-		for _, columnName := range g.metaInfo.PrimaryKey {
-			if value, ok := g.pkConstants[columnName]; ok {
-				ydbColumns = append(ydbColumns, ydb_types.StructFieldValue(columnName, value))
-				continue
-			}
-			value, err := ConvertToYDBValue(txData.KeyValues[sourceIndex], g.metaInfo.Columns[columnName].Type)
+		ydbColumns := make([]ydb_types.StructValueOption, 0, len(txData.KeyValues)+len(txData.ColumnValues))
+		for i := 0; i < len(txData.KeyValues); i++ {
+			columnName := tableMetaInfo.PrimaryKey[i]
+			value, err := ConvertToYDBValue(txData.KeyValues[i], tableMetaInfo.Columns[columnName].Type)
 			if err != nil {
 				xlog.Error(ctx, "Can't get ydb value for column", zap.String("column", columnName), zap.Int("row", row))
 				return nil, fmt.Errorf("GenListParam for column %s row %d : %w", columnName, row, err)
 			}
-			sourceIndex++
 			ydbColumns = append(ydbColumns, ydb_types.StructFieldValue(columnName, value))
 		}
 		for columnName, columnValue := range txData.ColumnValues {
-			_, columnExist := g.metaInfo.Columns[columnName]
+			_, columnExist := tableMetaInfo.Columns[columnName]
 			if !columnExist {
 				return nil, fmt.Errorf("%w: %s", errUnknownColumn, columnName)
 			}
-			value, err := ConvertToYDBValue(columnValue, g.metaInfo.Columns[columnName].Type)
+			value, err := ConvertToYDBValue(columnValue, tableMetaInfo.Columns[columnName].Type)
 			if err != nil {
 				xlog.Error(ctx, "Can't get ydb value for column", zap.String("column", columnName), zap.Int("row", row))
 				return nil, fmt.Errorf("GenListParam for column %s row %d : %w", columnName, row, err)
@@ -401,12 +268,12 @@ func (g *QueryGenerator) GenListParam(ctx context.Context, txsData []UpdatingDat
 	return ydb_types.ListValue(values...), nil
 }
 
-func (g *QueryGenerator) GenQueryFromUpdateTx(ctx context.Context, txData []UpdatingData, localStatementNum int, globalStatementNum int) (QueryStatement, error) {
+func GenQueryFromUpdateTx(ctx context.Context, tableMetaInfo TableMetaInfo, txData []UpdatingData, localStatementNum int, globalStatementNum int) (QueryStatement, error) {
 	result := NewQueryStatement()
 	pName := "$p_" + string(fmt.Sprint(globalStatementNum)) + "_" + string(fmt.Sprint(localStatementNum))
 
-	quotedKeys := make([]string, len(g.metaInfo.PrimaryKey))
-	for i, key := range g.metaInfo.PrimaryKey {
+	quotedKeys := make([]string, len(tableMetaInfo.PrimaryKey))
+	for i, key := range tableMetaInfo.PrimaryKey {
 		quotedKeys[i] = fmt.Sprintf("`%s`", key)
 	}
 	allColumns := strings.Join(quotedKeys, ", ")
@@ -414,8 +281,8 @@ func (g *QueryGenerator) GenQueryFromUpdateTx(ctx context.Context, txData []Upda
 	if len(txData[0].ColumnValues) > 0 {
 		allColumns += ", " + txData[0].ColumnsString
 	}
-	result.Statement = "UPSERT INTO `" + g.metaInfo.Name + "` (" + allColumns + ") SELECT " + allColumns + " FROM AS_TABLE(" + pName + ");\n"
-	param, err := g.GenListParam(ctx, txData)
+	result.Statement = "UPSERT INTO `" + tableMetaInfo.Name + "` (" + allColumns + ") SELECT " + allColumns + " FROM AS_TABLE(" + pName + ");\n"
+	param, err := GenListParam(ctx, tableMetaInfo, txData)
 	if err != nil {
 		xlog.Error(ctx, "Unable to gen list param", zap.Error(err))
 		return QueryStatement{}, fmt.Errorf("GenQueryFromUpdateTx: %w", err)
@@ -424,11 +291,11 @@ func (g *QueryGenerator) GenQueryFromUpdateTx(ctx context.Context, txData []Upda
 	return *result, nil
 }
 
-func (g *QueryGenerator) GenQueryFromEraseTx(ctx context.Context, txData []UpdatingData, localStatementNum int, globalStatementNum int) (QueryStatement, error) {
+func GenQueryFromEraseTx(ctx context.Context, tableMetaInfo TableMetaInfo, txData []UpdatingData, localStatementNum int, globalStatementNum int) (QueryStatement, error) {
 	result := NewQueryStatement()
 	pName := "$p_" + string(fmt.Sprint(globalStatementNum)) + "_" + string(fmt.Sprint(localStatementNum))
-	result.Statement = "DELETE FROM `" + g.metaInfo.Name + "` ON SELECT * FROM AS_TABLE(" + pName + ");\n"
-	param, err := g.GenListParam(ctx, txData)
+	result.Statement = "DELETE FROM `" + tableMetaInfo.Name + "` ON SELECT * FROM AS_TABLE(" + pName + ");\n"
+	param, err := GenListParam(ctx, tableMetaInfo, txData)
 	if err != nil {
 		xlog.Error(ctx, "Unable to gen list param", zap.Error(err))
 		return QueryStatement{}, fmt.Errorf("GenQueryFromEraseTx: %w", err)
@@ -437,115 +304,33 @@ func (g *QueryGenerator) GenQueryFromEraseTx(ctx context.Context, txData []Updat
 	return *result, nil
 }
 
-func (g *QueryGenerator) GenQueryByTxsType(ctx context.Context, txData []types.TxData, globalStatementNum int) (QueryStatement, error) {
-	if len(txData) == 0 {
-		xlog.Debug(ctx, "List of txs to generate query is empty")
-		return QueryStatement{}, nil
-	}
+func GenQuery(ctx context.Context, tableMetaInfo TableMetaInfo, updates, deletes []UpdatingData, globalStatementNum int) (PushQuery, error) {
+	sort.Sort(ByColumns(updates))
+	sort.Sort(ByKeys(deletes))
 
-	upsertResult := make(map[string]*UpdatingData)
-	deleteResult := make(map[string]*UpdatingData)
-
-	serializeKey := func(key []json.RawMessage) (string, error) {
-		data, err := json.Marshal(key)
-		if err != nil {
-			return "", err
-		}
-		return string(data), nil
-	}
-
-	for i := range txData {
-		txKey, err := serializeKey(txData[i].KeyValues)
-		if err != nil {
-			xlog.Error(ctx, "error to serialize key values in tx", zap.Error(err))
-			return QueryStatement{}, fmt.Errorf("GenQueryByTxsType: %w", err)
-		}
-
-		if txData[i].IsUpdateOperation() {
-			for column := range g.pkConstants {
-				if _, ok := txData[i].ColumnValues[column]; ok {
-					return QueryStatement{}, fmt.Errorf("column %q is present in both CDC update and destination primary key constants", column)
-				}
-			}
-			_, deleteExist := deleteResult[txKey]
-			if deleteExist {
-				delete(deleteResult, txKey)
-			}
-			if data, upsertExist := upsertResult[txKey]; upsertExist {
-				data.UpdateColumns(txData[i], txKey)
-			} else {
-				upsertResult[txKey] = NewUpdatingData(txData[i], txKey)
-			}
-			continue
-		}
-		if txData[i].IsEraseOperation() {
-			_, upsertExist := upsertResult[txKey]
-			if upsertExist {
-				delete(upsertResult, txKey)
-			}
-			if data, deleteExist := deleteResult[txKey]; deleteExist {
-				data.UpdateColumns(txData[i], txKey)
-			} else {
-				deleteResult[txKey] = NewUpdatingData(txData[i], txKey)
-			}
-			continue
-		}
-		return QueryStatement{}, fmt.Errorf("GenQuery: unknown tx operation type")
-	}
-
-	upsertResultList := make([]UpdatingData, 0, len(upsertResult))
-	deleteResultList := make([]UpdatingData, 0, len(deleteResult))
-	for _, data := range upsertResult {
-		upsertResultList = append(upsertResultList, *data)
-	}
-	for _, data := range deleteResult {
-		deleteResultList = append(deleteResultList, *data)
-	}
-	sort.Sort(ByColumns(upsertResultList))
-	sort.Sort(ByKeys(deleteResultList))
-
-	upsertResults := groupByColumns(upsertResultList)
-
-	result := NewQueryStatement()
+	txQuery := NewQueryStatement()
 	localStatementNum := 0
-
-	if len(upsertResultList) > 0 {
-		for i := range upsertResults {
-			upsertTxQuery, err := g.GenQueryFromUpdateTx(ctx, upsertResults[i], localStatementNum, globalStatementNum)
-			if err != nil {
-				xlog.Error(ctx, "error in gen query for upsert txs", zap.Error(err))
-				return QueryStatement{}, fmt.Errorf("GenQueryByTxsType: %w", err)
-			}
-			result.Statement += upsertTxQuery.Statement
-			result.Params = append(result.Params, upsertTxQuery.Params...)
-			localStatementNum++
-		}
-	}
-
-	if len(deleteResultList) > 0 {
-		deleteTxQuery, err := g.GenQueryFromEraseTx(ctx, deleteResultList, localStatementNum, globalStatementNum)
+	for _, group := range groupByColumns(updates) {
+		upsertTxQuery, err := GenQueryFromUpdateTx(ctx, tableMetaInfo, group, localStatementNum, globalStatementNum)
 		if err != nil {
-			xlog.Error(ctx, "error in gen query for erase txs", zap.Error(err))
-			return QueryStatement{}, fmt.Errorf("GenQueryByTxsType: %w", err)
+			return PushQuery{}, fmt.Errorf("GenQuery: %w", err)
 		}
-		result.Statement += deleteTxQuery.Statement
-		result.Params = append(result.Params, deleteTxQuery.Params...)
+		txQuery.Statement += upsertTxQuery.Statement
+		txQuery.Params = append(txQuery.Params, upsertTxQuery.Params...)
 		localStatementNum++
 	}
-
-	return *result, nil
-}
-
-func (g *QueryGenerator) GenQuery(ctx context.Context, txData []types.TxData, globalStatementNum int) (PushQuery, error) {
-	var result PushQuery
-	txQuery, err := g.GenQueryByTxsType(ctx, txData, globalStatementNum)
-	if err != nil {
-		xlog.Error(ctx, "error in gen query for all txs", zap.Error(err))
-		return PushQuery{}, fmt.Errorf("GenQuery: %w", err)
+	if len(deletes) > 0 {
+		deleteTxQuery, err := GenQueryFromEraseTx(ctx, tableMetaInfo, deletes, localStatementNum, globalStatementNum)
+		if err != nil {
+			return PushQuery{}, fmt.Errorf("GenQuery: %w", err)
+		}
+		txQuery.Statement += deleteTxQuery.Statement
+		txQuery.Params = append(txQuery.Params, deleteTxQuery.Params...)
 	}
+
+	var result PushQuery
 	result.Query = txQuery.Statement
 	result.Parameters = *table.NewQueryParameters(txQuery.Params...)
-	result.ModificationsCount = len(txData)
 	xlog.Debug(ctx, "Gen multi query", zap.String("query", result.Query), zap.String("params", result.Parameters.String()))
 	return result, nil
 }
