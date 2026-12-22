@@ -53,13 +53,14 @@ type KeyFilter struct {
 }
 
 type Config struct {
-	Clusters          []Cluster     `yaml:"clusters"`
-	StreamSets        []StreamSet   `yaml:"stream_sets,omitempty"`
-	Feeds             []Feed        `yaml:"feeds"`
-	WaitForFeed       bool          `yaml:"wait_for_feed"`
-	LogLevel          string        `yaml:"log_level"`
-	MonServer         *MonServer    `yaml:"mon_server"`
-	YDBRequestTimeout time.Duration `yaml:"ydb_request_timeout,omitempty"`
+	Clusters                []Cluster     `yaml:"clusters"`
+	StreamSets              []StreamSet   `yaml:"stream_sets,omitempty"`
+	Feeds                   []Feed        `yaml:"feeds"`
+	CheckSourceConnectivity bool          `yaml:"check_source_connectivity,omitempty"`
+	WaitForFeed             bool          `yaml:"wait_for_feed"`
+	LogLevel                string        `yaml:"log_level"`
+	MonServer               *MonServer    `yaml:"mon_server"`
+	YDBRequestTimeout       time.Duration `yaml:"ydb_request_timeout,omitempty"`
 }
 
 type Cluster struct {

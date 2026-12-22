@@ -171,6 +171,15 @@ func NewYdbClient(ctx context.Context, logger *zap.Logger, connectionString stri
 	return &YdbClient{driver: driver, TableClient: &tableClient, TopicClient: &topicClient}, nil
 }
 
+func (c *YdbClient) CheckConnectivity(ctx context.Context) error {
+	_, err := c.driver.Discovery().Discover(ctx)
+	if err != nil {
+		return err
+	}
+	// SDK v3.132.0 can drop the context error when discovery times out.
+	return ctx.Err()
+}
+
 func (c *YdbClient) GetDriver() *ydb.Driver {
 	return c.driver
 }
