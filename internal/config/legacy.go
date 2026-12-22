@@ -27,15 +27,17 @@ type legacyConfig struct {
 	KeyFilter              *KeyFilter `yaml:"key_filter"`
 	DLQueue                *DLQueue   `yaml:"dead_letter_queue"`
 
+	CheckSourceConnectivity    bool          `yaml:"check_source_connectivity"`
 	MaxConcurrentOffsetCommits int           `yaml:"max_concurrent_offset_commits"`
 	YDBRequestTimeout          time.Duration `yaml:"ydb_request_timeout"`
 }
 
 func (legacy legacyConfig) toConfig() Config {
 	current := Config{
-		LogLevel:          legacy.LogLevel,
-		MonServer:         legacy.MonServer,
-		YDBRequestTimeout: legacy.YDBRequestTimeout,
+		CheckSourceConnectivity: legacy.CheckSourceConnectivity,
+		LogLevel:                legacy.LogLevel,
+		MonServer:               legacy.MonServer,
+		YDBRequestTimeout:       legacy.YDBRequestTimeout,
 	}
 	current.Clusters = []Cluster{
 		{ID: "source", ConnectionString: legacy.SrcConnectionString, ClientBalancer: legacy.SrcClientBalancer,

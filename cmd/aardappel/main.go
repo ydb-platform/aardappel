@@ -251,18 +251,12 @@ func main() {
 		monServer.SetCompleted()
 	}
 
-	acquired := feedRuntime.AcquireFeed(ctx, logger, config)
+	acquired := feedRuntime.AcquireFeed(ctx, logger, config, monServer)
 	if acquired == nil {
 		return
 	}
 	feed := acquired.Feed
-	var mon *pmon.PromMon
-	if monServer != nil {
-		mon = monServer.NewFeed(feed.ID)
-	}
-
-	err = doMain(acquired.Context, feed, acquired.Source.TopicClient, acquired.Destination, acquired.Locker, mon, errChannel, config.YDBRequestTimeout)
-
+	err = doMain(acquired.Context, feed, acquired.Source.TopicClient, acquired.Destination, acquired.Locker, acquired.Metrics, errChannel, config.YDBRequestTimeout)
 	if err != nil && !errors.Is(err, ctx.Err()) {
 		xlog.Error(ctx, "Replication stopped with an error", zap.String("feed_id", feed.ID), zap.Error(err))
 	} else {

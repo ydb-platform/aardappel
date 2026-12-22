@@ -2,17 +2,20 @@ package feed
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	"aardappel/internal/config"
+	"aardappel/internal/pmon"
 	"aardappel/internal/processor"
 	client "aardappel/internal/util/ydb"
 	"aardappel/internal/util/ydb/ydb_locker"
 	"aardappel/tests/common/local_ydb"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	"github.com/ydb-platform/ydb-go-sdk/v3"
 	"github.com/ydb-platform/ydb-go-sdk/v3/balancers"
@@ -49,6 +52,33 @@ func startupTestConfig(t *testing.T) (context.Context, config.Config, *ydb.Drive
 		})
 	}
 	return ctx, cfg, db
+}
+
+func TestWaitForSourceRetriesUntilSuccess(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	mon := pmon.NewMetrics(reg, "test")
+	attempts := 0
+	start := time.Now()
+	got := waitForSource(t.Context(), config.Feed{ID: "test"}, mon, time.Second, time.Millisecond, func(context.Context) error {
+		attempts++
+		if attempts < 3 {
+			return errors.New("unavailable")
+		}
+		return nil
+	})
+	require.True(t, got)
+	require.Equal(t, 3, attempts)
+	require.GreaterOrEqual(t, time.Since(start), 2*time.Millisecond)
+	metrics, err := reg.Gather()
+	require.NoError(t, err)
+	for _, metric := range metrics {
+		if metric.GetName() == "source_connection_retries_total" {
+			require.Equal(t, "test", metric.Metric[0].Label[0].GetValue())
+			require.Equal(t, 2.0, metric.Metric[0].Counter.GetValue())
+			return
+		}
+	}
+	t.Fatal("missing source retry counter")
 }
 
 func TestDescribeTopics(t *testing.T) {

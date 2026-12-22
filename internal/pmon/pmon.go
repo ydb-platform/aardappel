@@ -66,15 +66,16 @@ type PromServer struct {
 
 type PromMon struct {
 	*PromServer
-	feedID               string
-	modificationsCount   prometheus.Counter
-	commitLatency        prometheus.Histogram
-	requestSize          prometheus.Counter
-	quorumWaitingLatency prometheus.Histogram
-	heapAllocated        prometheus.Gauge
-	replicationLagEst    prometheus.Gauge
-	perTableCounters     map[string]*MonPerTable
-	lock                 sync.Mutex
+	feedID                  string
+	sourceConnectionRetries prometheus.Counter
+	modificationsCount      prometheus.Counter
+	commitLatency           prometheus.Histogram
+	requestSize             prometheus.Counter
+	quorumWaitingLatency    prometheus.Histogram
+	heapAllocated           prometheus.Gauge
+	replicationLagEst       prometheus.Gauge
+	perTableCounters        map[string]*MonPerTable
+	lock                    sync.Mutex
 }
 
 func lazyMetrics(mon *PromMon, tag string) *MonPerTable {
@@ -96,6 +97,11 @@ func NewMetrics(reg *prometheus.Registry, feedID string) *PromMon {
 		PromServer:       &PromServer{reg: reg},
 		perTableCounters: make(map[string]*MonPerTable),
 		feedID:           feedID,
+		sourceConnectionRetries: prometheus.NewCounter(prometheus.CounterOpts{
+			ConstLabels: prometheus.Labels{"feed_id": feedID},
+			Name:        "source_connection_retries_total",
+			Help:        "Retries of the source connection after acquiring the feed lock.",
+		}),
 		modificationsCount: prometheus.NewCounter(prometheus.CounterOpts{
 			ConstLabels: prometheus.Labels{"feed_id": feedID},
 			Name:        "modifications_count",
@@ -129,6 +135,7 @@ func NewMetrics(reg *prometheus.Registry, feedID string) *PromMon {
 			Help:        "The time difference between coordination time of quorum hb and local time",
 		}),
 	}
+	reg.MustRegister(m.sourceConnectionRetries)
 	reg.MustRegister(m.modificationsCount)
 	reg.MustRegister(m.commitLatency)
 	reg.MustRegister(m.requestSize)
@@ -201,6 +208,10 @@ func NewPromServer(ctx context.Context, config *config.MonServer) *PromServer {
 	}
 
 	return p
+}
+
+func (p *PromMon) SourceConnectionRetry() {
+	p.sourceConnectionRetries.Inc()
 }
 
 func (p *PromMon) ModificationCount(c int) {

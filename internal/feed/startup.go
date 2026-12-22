@@ -10,6 +10,7 @@ import (
 	configInit "aardappel/internal/config"
 	"aardappel/internal/dst_table"
 	"aardappel/internal/hb_tracker"
+	"aardappel/internal/pmon"
 	processor "aardappel/internal/processor"
 	"aardappel/internal/util/misc"
 	"aardappel/internal/util/xlog"
@@ -28,6 +29,7 @@ import (
 
 // AcquiredFeed contains the resources needed to run one owned feed.
 type AcquiredFeed struct {
+	Metrics     *pmon.PromMon
 	Feed        configInit.Feed
 	Source      *client.YdbClient
 	Destination *client.YdbClient
@@ -37,7 +39,7 @@ type AcquiredFeed struct {
 }
 
 // AcquireFeed prepares destinations, acquires ownership, and connects to the selected source.
-func AcquireFeed(ctx context.Context, logger *zap.Logger, config configInit.Config) *AcquiredFeed {
+func AcquireFeed(ctx context.Context, logger *zap.Logger, config configInit.Config, server *pmon.PromServer) *AcquiredFeed {
 	ctx, cancel := context.WithCancel(ctx)
 	ready := false
 	defer func() {
@@ -88,6 +90,18 @@ func AcquireFeed(ctx context.Context, logger *zap.Logger, config configInit.Conf
 		xlog.Info(ctx, "aardappel has been shut down successfully")
 		return nil
 	}
+	cleanup := func() {
+		cancel()
+		select {
+		case <-lockChannel:
+		case <-time.After(locker.Ttl):
+			xlog.Fatal(ctx, "Timed out waiting for feed lock to be released", zap.String("feed_id", feed.ID), zap.Duration("timeout", locker.Ttl))
+		}
+	}
+	var mon *pmon.PromMon
+	if server != nil {
+		mon = server.NewFeed(feed.ID)
+	}
 	srcConnection, exists := connections[feed.Source]
 	if !exists {
 		srcOpts, err := clusterOptions(lockCtx, source)
@@ -99,8 +113,12 @@ func AcquireFeed(ctx context.Context, logger *zap.Logger, config configInit.Conf
 			xlog.Fatal(ctx, "Unable to connect to source cluster", zap.String("feed_id", feed.ID), zap.String("cluster_id", source.ID), zap.Error(err))
 		}
 		srcConnection = ClusterConnection{Client: srcDb, Options: srcOpts}
-		xlog.Debug(ctx, "Connected to source cluster", zap.String("feed_id", feed.ID), zap.String("cluster_id", source.ID))
 	}
+	if config.CheckSourceConnectivity && !waitForSource(lockCtx, feed, mon, config.YDBRequestTimeout, sourceRetryInterval, srcConnection.Client.CheckConnectivity) {
+		cleanup()
+		return nil
+	}
+	xlog.Debug(ctx, "Connected to source cluster", zap.String("feed_id", feed.ID), zap.String("cluster_id", source.ID))
 	ready = true
 	return &AcquiredFeed{
 		Feed:        feed,
@@ -108,15 +126,36 @@ func AcquireFeed(ctx context.Context, logger *zap.Logger, config configInit.Conf
 		Destination: dstDb,
 		Locker:      locker,
 		Context:     lockCtx,
-		Cleanup: func() {
-			cancel()
-			select {
-			case <-lockChannel:
-			case <-time.After(locker.Ttl):
-				xlog.Fatal(ctx, "Timed out waiting for feed lock to be released", zap.String("feed_id", feed.ID), zap.Duration("timeout", locker.Ttl))
-			}
-		},
+		Metrics:     mon,
+		Cleanup:     cleanup,
 	}
+}
+
+const sourceRetryInterval = 5 * time.Second
+
+func waitForSource(ctx context.Context, feed configInit.Feed, mon *pmon.PromMon, timeout, backoff time.Duration, check func(context.Context) error) bool {
+	for ctx.Err() == nil {
+		checkCtx, cancel := context.WithTimeout(ctx, timeout)
+		err := check(checkCtx)
+		cancel()
+		if err == nil {
+			return ctx.Err() == nil
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		xlog.Warn(ctx, "Source connectivity check failed; retrying", zap.String("feed_id", feed.ID),
+			zap.String("cluster_id", feed.Source), zap.Duration("backoff", backoff), zap.Error(err))
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(backoff):
+			if mon != nil {
+				mon.SourceConnectionRetry()
+			}
+		}
+	}
+	return false
 }
 
 const defaultLockCheckInterval = 5 * time.Second

@@ -194,6 +194,16 @@ is effectively at-least-once.
 
 ## Startup and recovery
 
+Workers skip feeds whose destination checks fail and continue checking other
+feeds. After acquiring a feed lock, the worker creates or reuses a source client.
+By default, it proceeds directly to describing the source topics.
+
+Set `check_source_connectivity: true` to call `ListEndpoints` before describing
+topics. If the check fails, the worker keeps the lock and waits five seconds
+before retrying on the same client. Retries stop on success, shutdown or loss
+of the lock. Client creation and topic description errors keep their existing
+handling.
+
 ### State table
 
 The table is created automatically in destination YDB:
@@ -407,6 +417,7 @@ mon_server:
 | `clusters` | yes | Reusable cluster definitions referenced by feeds. |
 | `stream_sets` | no | Reusable stream mappings referenced by `feeds[].streams[].ref`. |
 | `feeds` | yes | Replication feeds. |
+| `check_source_connectivity` | no | Defaults to `false`. When enabled, the worker checks the selected source before reading topic metadata. Each attempt uses `ydb_request_timeout`. After a failure, the worker waits a fixed `5s` before retrying. |
 | `wait_for_feed` | no | Defaults to `true`: keep waiting to acquire ownership of an available configured feed. When `false`, exit after approximately 50 seconds without acquiring feed ownership. |
 | `log_level` | no | `debug`, `info`, `warn`, or `error`. |
 | `mon_server` | no | Enables metrics and readiness HTTP endpoints. |
@@ -730,6 +741,7 @@ Multiple processes sharing one network namespace need different listen ports.
 
 | Metric | Type | Meaning |
 |---|---|---|
+| `source_connection_retries_total{feed_id}` | counter | Source connection retries started after the initial attempt. |
 | `modifications_count{feed_id}` | counter | Applied modifications. |
 | `modifications_count_per_table{feed_id,stream_tag}` | counter | Modifications per stream. |
 | `commit_latency{feed_id}` | histogram | Destination commit duration in seconds. |
@@ -983,6 +995,17 @@ YQL всех destination-таблиц и UPSERT позиции в `state_table` 
 
 ## Запуск и восстановление
 
+Если проверка целевой базы не удалась, процесс пропускает этот feed и продолжает
+проверять остальные. После захвата блокировки процесс создаёт клиент источника
+или использует существующий. Ошибка создания клиента прерывает запуск.
+По умолчанию процесс сразу переходит к получению описаний топиков.
+
+При `check_source_connectivity: true` процесс сначала вызывает `ListEndpoints`.
+Если проверка не удалась, процесс удерживает блокировку и через пять секунд
+повторяет проверку на том же клиенте. Попытки прекращаются при успехе, остановке
+процесса или потере блокировки. Обработка ошибок создания клиента и получения
+описаний топиков остаётся прежней.
+
 ### State table
 
 Таблица создаётся автоматически в destination YDB:
@@ -1197,6 +1220,7 @@ mon_server:
 | `clusters` | да | Определения кластеров, на которые ссылаются feeds. |
 | `stream_sets` | нет | Наборы streams, на которые ссылается `feeds[].streams[].ref`. |
 | `feeds` | да | Потоки репликации. |
+| `check_source_connectivity` | нет | По умолчанию `false`. Если включено, процесс проверяет подключение к источнику перед получением метаданных топиков. Таймаут каждой попытки задаёт `ydb_request_timeout`. После ошибки процесс всегда ждёт 5 секунд перед следующей попыткой. |
 | `wait_for_feed` | нет | По умолчанию `true`: ждать получения владения доступным feed из конфигурации. При `false` завершить процесс примерно через 50 секунд, если не удалось получить владение feed. |
 | `log_level` | нет | `debug`, `info`, `warn` или `error`. |
 | `mon_server` | нет | Включает HTTP endpoints метрик и readiness. |
@@ -1530,6 +1554,7 @@ CREATE TABLE `/Root/aardappel_blocked_keys` (
 
 | Метрика | Тип | Значение |
 |---|---|---|
+| `source_connection_retries_total{feed_id}` | counter | Число повторных попыток подключения к источнику без учёта первой попытки. |
 | `modifications_count{feed_id}` | counter | Число применённых модификаций. |
 | `modifications_count_per_table{feed_id,stream_tag}` | counter | Модификации по stream. |
 | `commit_latency{feed_id}` | histogram | Время commit destination-транзакции, секунды. |

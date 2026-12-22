@@ -30,6 +30,7 @@ dst_oauth2_file: destination-oauth.json
 dst_oauth2_endpoint: https://destination.example/token
 dst_static_token: destination-token
 multiple_instances_mode: true
+check_source_connectivity: true
 commit_offset_mode: true
 max_concurrent_offset_commits: 42
 state_table: replication/state
@@ -71,7 +72,8 @@ dead_letter_queue:
 			KeyFilter: &KeyFilter{Path: "replication/keys"},
 			DLQueue:   &DLQueue{Path: "replication/dead-letters"},
 		}},
-		YDBRequestTimeout: DEFAULT_YDB_REQUEST_TIMEOUT,
+		YDBRequestTimeout:       DEFAULT_YDB_REQUEST_TIMEOUT,
+		CheckSourceConnectivity: true,
 	}
 
 	path := filepath.Join(t.TempDir(), "config.yaml")
