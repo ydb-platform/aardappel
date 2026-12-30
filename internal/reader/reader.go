@@ -5,7 +5,6 @@ import (
 	"aardappel/internal/types"
 	rd "aardappel/internal/util/reader"
 	"aardappel/internal/util/xlog"
-	client "aardappel/internal/util/ydb"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,8 +13,15 @@ import (
 	"sync"
 
 	"github.com/ydb-platform/ydb-go-sdk/v3/topic/topicoptions"
+	"github.com/ydb-platform/ydb-go-sdk/v3/topic/topicreader"
 	"go.uber.org/zap"
 )
+
+type topicReader interface {
+	ReadMessage(context.Context) (*topicreader.Message, error)
+	Commit(context.Context, *topicreader.Message) error
+	Close(context.Context) error
+}
 
 type StreamInfo struct {
 	Id              uint32
@@ -85,7 +91,7 @@ func serializeKey(key []json.RawMessage) string {
 	return string(data)
 }
 
-func WriteAllProblemTxsUntilNextHb(ctx context.Context, streamInfo StreamInfo, reader *client.TopicReader, channel processor.Channel, lastHb map[int64]types.Position, hb types.Position, dlQueue *processor.DLQueue) {
+func WriteAllProblemTxsUntilNextHb(ctx context.Context, streamInfo StreamInfo, reader topicReader, channel processor.Channel, lastHb map[int64]types.Position, hb types.Position, dlQueue *processor.DLQueue) {
 	partsIsDone := make(map[int64]bool)
 	for part, partHb := range lastHb {
 		if hb.LessThan(partHb) {
@@ -144,7 +150,7 @@ func WriteAllProblemTxsUntilNextHb(ctx context.Context, streamInfo StreamInfo, r
 	}
 }
 
-func ReadTopic(ctx context.Context, streamInfo StreamInfo, reader *client.TopicReader, channel processor.Channel,
+func ReadTopic(ctx context.Context, streamInfo StreamInfo, reader topicReader, channel processor.Channel,
 	handler processor.ConflictHandler, updateOffsetCb UpdateOffsetFunc, dlQueue *processor.DLQueue, errChannel chan error, commitOffsetMode bool) {
 	var mu sync.Mutex
 	lastHb := make(map[int64]types.Position)
@@ -228,6 +234,7 @@ func ReadTopic(ctx context.Context, streamInfo StreamInfo, reader *client.TopicR
 					zap.String("src_topic", streamInfo.TopicPath),
 					zap.String("consumer", streamInfo.Consumer),
 					zap.Error(err))
+				errChannel <- types.NewGraceful(err.Error())
 			}
 			return
 		}
